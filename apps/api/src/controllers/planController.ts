@@ -1,0 +1,606 @@
+import { Request, Response } from 'express';
+import mongoose from 'mongoose';
+import { WeeklyPlan, IWeeklyPlanDay } from '../models/WeeklyPlan.js';
+import { Order, IOrderItemDoc } from '../models/Order.js';
+import { Meal } from '../models/Meal.js';
+import { Notification } from '../models/Notification.js';
+import { hashGuestToken } from '../utils/guestToken.js';
+import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
+import { createPayloadHash, generateOrderNumber, generatePlanNumber } from '../utils/idempotency.js';
+import { isValidDateString, isDateInPast, getDaysDiff } from '../utils/dateUtils.js';
+
+const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
+
+export async function createWeeklyPlan(req: Request, res: Response): Promise<void> {
+  const { customer, startDate, endDate, days, idempotencyKey: bodyKey } = req.body;
+  const headerKey = req.header('Idempotency-Key');
+  const idempotencyKey = (headerKey || bodyKey || '').trim();
+
+  // Validate customer
+  if (!customer || typeof customer !== 'object') {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Customer information is required'
+    });
+    return;
+  }
+
+  const name = (customer.name || '').trim();
+  const phone = (customer.phone || '').trim();
+
+  if (!name || name.length < 2 || name.length > 100) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid customer name is required (2-100 characters)'
+    });
+    return;
+  }
+
+  if (!phone || !PHONE_REGEX.test(phone)) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid phone number is required (7-15 digits)'
+    });
+    return;
+  }
+
+  // Validate dates
+  if (!startDate || !isValidDateString(startDate)) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid start date (YYYY-MM-DD) is required'
+    });
+    return;
+  }
+
+  if (!endDate || !isValidDateString(endDate)) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid end date (YYYY-MM-DD) is required'
+    });
+    return;
+  }
+
+  if (endDate < startDate) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'End date cannot be before start date'
+    });
+    return;
+  }
+
+  if (getDaysDiff(startDate, endDate) > 6) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'A weekly plan can span at most 7 consecutive days'
+    });
+    return;
+  }
+
+  // Validate days
+  if (!Array.isArray(days) || days.length === 0) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'At least one day is required in the plan'
+    });
+    return;
+  }
+
+  if (days.length > 7) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Cannot schedule more than 7 days in a single weekly plan'
+    });
+    return;
+  }
+
+  const seenPickupDates = new Set<string>();
+
+  for (const day of days) {
+    if (!day.pickupDate || !isValidDateString(day.pickupDate)) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Each scheduled day must have a valid pickupDate (YYYY-MM-DD)'
+      });
+      return;
+    }
+
+    if (day.pickupDate < startDate || day.pickupDate > endDate) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: `Pickup date ${day.pickupDate} is outside the selected week range (${startDate} to ${endDate})`
+      });
+      return;
+    }
+
+    if (isDateInPast(day.pickupDate)) {
+      res.status(400).json({
+        success: false,
+        code: 'PAST_DATE_NOT_ALLOWED',
+        message: `Pickup date ${day.pickupDate} has already passed`,
+        pickupDate: day.pickupDate
+      });
+      return;
+    }
+
+    if (seenPickupDates.has(day.pickupDate)) {
+      res.status(400).json({
+        success: false,
+        code: 'DUPLICATE_PICKUP_DATE',
+        message: `Pickup date ${day.pickupDate} appears more than once in the plan`,
+        pickupDate: day.pickupDate
+      });
+      return;
+    }
+    seenPickupDates.add(day.pickupDate);
+
+    // Validate at least 1 meal per selected day
+    if (!Array.isArray(day.items) || day.items.length === 0) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: `At least one meal must be selected for ${day.pickupDate}`,
+        pickupDate: day.pickupDate
+      });
+      return;
+    }
+
+    for (const item of day.items) {
+      if (!item.mealId || !mongoose.Types.ObjectId.isValid(item.mealId)) {
+        res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: `Invalid mealId on ${day.pickupDate}`,
+          pickupDate: day.pickupDate
+        });
+        return;
+      }
+      const qty = parseInt(item.quantity, 10);
+      if (isNaN(qty) || qty < 1) {
+        res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: `Quantity must be at least 1 on ${day.pickupDate}`,
+          pickupDate: day.pickupDate
+        });
+        return;
+      }
+      const revPrice = parseFloat(item.reviewedPrice);
+      if (isNaN(revPrice) || revPrice < 0) {
+        res.status(400).json({
+          success: false,
+          code: 'VALIDATION_ERROR',
+          message: `Reviewed price is required for item on ${day.pickupDate}`,
+          pickupDate: day.pickupDate
+        });
+        return;
+      }
+    }
+  }
+
+  // Guest token hash
+  const rawToken = req.headers['x-guest-token'] as string;
+  const guestTokenHash = rawToken && rawToken.trim() ? hashGuestToken(rawToken.trim()) : undefined;
+
+  // Normalized payload for idempotency
+  const normalizedPayload = {
+    customer: { name, phone },
+    startDate,
+    endDate,
+    days: days.map((d: any) => ({
+      pickupDate: d.pickupDate,
+      items: d.items.map((i: any) => ({
+        mealId: String(i.mealId),
+        quantity: parseInt(i.quantity, 10),
+        reviewedPrice: parseFloat(i.reviewedPrice)
+      })),
+      notes: (d.notes || '').trim()
+    }))
+  };
+
+  const payloadHash = createPayloadHash(normalizedPayload);
+
+  // Idempotency check
+  if (idempotencyKey) {
+    const existing = await WeeklyPlan.findOne({ idempotencyKey });
+    if (existing) {
+      if (existing.idempotencyHash === payloadHash) {
+        const existingOrders = await Order.find({ planId: existing._id }).sort({ pickupDate: 1 });
+        res.status(200).json({
+          success: true,
+          plan: existing,
+          orders: existingOrders,
+          idempotentReplay: true
+        });
+        return;
+      } else {
+        res.status(409).json({
+          success: false,
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: 'An existing weekly plan exists with the same Idempotency-Key but different payload'
+        });
+        return;
+      }
+    }
+  }
+
+  // Load and verify all meals from DB
+  const allMealIds = Array.from(
+    new Set(days.flatMap((d: any) => d.items.map((i: any) => String(i.mealId))))
+  );
+
+  const meals = await Meal.find({ _id: { $in: allMealIds } });
+  const mealMap = new Map<string, any>(meals.map((m) => [m._id.toString(), m]));
+
+  for (const day of days) {
+    for (const item of day.items) {
+      const meal = mealMap.get(String(item.mealId));
+      if (!meal) {
+        res.status(400).json({
+          success: false,
+          code: 'MEAL_NOT_FOUND',
+          message: `Meal not found for day ${day.pickupDate}`,
+          pickupDate: day.pickupDate,
+          mealId: item.mealId
+        });
+        return;
+      }
+
+      if (!meal.isAvailable) {
+        res.status(400).json({
+          success: false,
+          code: 'MEAL_UNAVAILABLE',
+          message: `Meal "${meal.name?.en || meal.name?.ar}" is not available for ${day.pickupDate}`,
+          pickupDate: day.pickupDate,
+          mealId: item.mealId,
+          mealName: meal.name
+        });
+        return;
+      }
+
+      const dbPriceInCents = meal.priceInCents ?? toMinorUnits(meal.price);
+      const reviewedPriceInCents = toMinorUnits(parseFloat(item.reviewedPrice));
+
+      if (dbPriceInCents !== reviewedPriceInCents) {
+        res.status(400).json({
+          success: false,
+          code: 'PRICE_MISMATCH',
+          message: `Price for "${meal.name?.en || meal.name?.ar}" on ${day.pickupDate} has changed from ${item.reviewedPrice} to ${toMajorUnits(dbPriceInCents)} EGP`,
+          pickupDate: day.pickupDate,
+          mealId: item.mealId,
+          mealName: meal.name,
+          currentPrice: toMajorUnits(dbPriceInCents),
+          reviewedPrice: item.reviewedPrice
+        });
+        return;
+      }
+    }
+  }
+
+  // Calculate day totals and prepare daily orders
+  const planNumber = generatePlanNumber();
+  let planTotalInCents = 0;
+
+  const preparedDays: {
+    pickupDate: string;
+    orderNumber: string;
+    items: IOrderItemDoc[];
+    dayTotal: number;
+    dayTotalInCents: number;
+    itemCount: number;
+    notes?: string;
+  }[] = [];
+
+  for (const day of days) {
+    let dayTotalInCents = 0;
+    let dayItemCount = 0;
+    const orderItems: IOrderItemDoc[] = [];
+
+    for (const item of day.items) {
+      const meal = mealMap.get(String(item.mealId))!;
+      const unitPriceInCents = meal.priceInCents ?? toMinorUnits(meal.price);
+      const quantity = parseInt(item.quantity, 10);
+      const subtotalInCents = unitPriceInCents * quantity;
+
+      dayTotalInCents += subtotalInCents;
+      dayItemCount += quantity;
+
+      orderItems.push({
+        mealId: meal._id,
+        name: {
+          en: meal.name?.en || '',
+          ar: meal.name?.ar || ''
+        },
+        unitPrice: toMajorUnits(unitPriceInCents),
+        unitPriceInCents,
+        quantity,
+        subtotalInCents
+      });
+    }
+
+    planTotalInCents += dayTotalInCents;
+
+    preparedDays.push({
+      pickupDate: day.pickupDate,
+      orderNumber: generateOrderNumber(),
+      items: orderItems,
+      dayTotal: toMajorUnits(dayTotalInCents),
+      dayTotalInCents,
+      itemCount: dayItemCount,
+      notes: (day.notes || '').trim()
+    });
+  }
+
+  // Sort prepared days chronologically
+  preparedDays.sort((a, b) => a.pickupDate.localeCompare(b.pickupDate));
+
+  // Atomic creation: Create Plan and Orders
+  const createdOrderIds: mongoose.Types.ObjectId[] = [];
+  try {
+    const planId = new mongoose.Types.ObjectId();
+    const planDaysSummary: IWeeklyPlanDay[] = [];
+    const orderDocs: any[] = [];
+
+    for (const prep of preparedDays) {
+      const orderId = new mongoose.Types.ObjectId();
+      createdOrderIds.push(orderId);
+
+      orderDocs.push({
+        _id: orderId,
+        orderNumber: prep.orderNumber,
+        customer: { name, phone },
+        items: prep.items,
+        total: prep.dayTotal,
+        totalInCents: prep.dayTotalInCents,
+        currency: 'EGP',
+        notes: prep.notes || '',
+        status: 'NEW',
+        guestTokenHash,
+        planId,
+        planNumber,
+        pickupDate: prep.pickupDate,
+        isScheduled: true,
+        version: 0
+      });
+
+      planDaysSummary.push({
+        pickupDate: prep.pickupDate,
+        orderId,
+        orderNumber: prep.orderNumber,
+        dayTotal: prep.dayTotal,
+        dayTotalInCents: prep.dayTotalInCents,
+        itemCount: prep.itemCount,
+        status: 'NEW'
+      });
+    }
+
+    // Insert orders
+    const insertedOrders = await Order.insertMany(orderDocs);
+
+    // Insert plan
+    const plan = await WeeklyPlan.create({
+      _id: planId,
+      planNumber,
+      guestTokenHash,
+      customer: { name, phone },
+      startDate,
+      endDate,
+      days: planDaysSummary,
+      total: toMajorUnits(planTotalInCents),
+      totalInCents: planTotalInCents,
+      currency: 'EGP',
+      status: 'ACTIVE',
+      idempotencyKey: idempotencyKey || undefined,
+      idempotencyHash: idempotencyKey ? payloadHash : undefined
+    });
+
+    // Create 1 admin notification for the new plan
+    const adminEventKey = `${plan._id}_NEW_PLAN`;
+    await Notification.updateOne(
+      { eventKey: adminEventKey, recipientType: 'ADMIN', recipientHash: 'ADMIN' },
+      {
+        $setOnInsert: {
+          eventKey: adminEventKey,
+          type: 'NEW_PLAN',
+          planId: plan._id,
+          planNumber: plan.planNumber,
+          daysCount: plan.days.length,
+          targetStatus: 'NEW',
+          total: plan.total,
+          currency: 'EGP',
+          eventTime: new Date(),
+          recipientType: 'ADMIN',
+          recipientHash: 'ADMIN',
+          readBy: [],
+          isRead: false
+        }
+      },
+      { upsert: true }
+    ).catch((err) => {
+      console.error('Failed to create admin notification for new plan:', err);
+    });
+
+    res.status(201).json({
+      success: true,
+      plan,
+      orders: insertedOrders
+    });
+  } catch (error: any) {
+    console.error('Error creating weekly plan:', error);
+    // Cleanup if partially inserted
+    if (createdOrderIds.length > 0) {
+      await Order.deleteMany({ _id: { $in: createdOrderIds } }).catch(() => {});
+    }
+    res.status(500).json({
+      success: false,
+      code: 'SERVER_ERROR',
+      message: 'Failed to create weekly plan',
+      details: error.message
+    });
+  }
+}
+
+// ============================================================================
+// CUSTOMER (GUEST) WEEKLY PLANS
+// ============================================================================
+
+export async function getCustomerPlans(req: Request, res: Response): Promise<void> {
+  try {
+    const rawToken = req.headers['x-guest-token'] as string;
+    if (!rawToken || !rawToken.trim()) {
+      res.status(401).json({
+        success: false,
+        code: 'MISSING_GUEST_TOKEN',
+        message: 'Guest token required'
+      });
+      return;
+    }
+
+    const guestHash = hashGuestToken(rawToken.trim());
+    const plans = await WeeklyPlan.find({ guestTokenHash: guestHash })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({
+      success: true,
+      plans
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });
+  }
+}
+
+export async function getCustomerPlanById(req: Request, res: Response): Promise<void> {
+  try {
+    const rawToken = req.headers['x-guest-token'] as string;
+    if (!rawToken || !rawToken.trim()) {
+      res.status(401).json({
+        success: false,
+        code: 'MISSING_GUEST_TOKEN',
+        message: 'Guest token required'
+      });
+      return;
+    }
+
+    const guestHash = hashGuestToken(rawToken.trim());
+    const { id } = req.params;
+    const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { planNumber: id };
+
+    const plan = await WeeklyPlan.findOne(filter).lean();
+    if (!plan) {
+      res.status(404).json({
+        success: false,
+        code: 'PLAN_NOT_FOUND',
+        message: 'Weekly plan not found'
+      });
+      return;
+    }
+
+    if (!plan.guestTokenHash || plan.guestTokenHash !== guestHash) {
+      res.status(403).json({
+        success: false,
+        code: 'PLAN_ACCESS_DENIED',
+        message: 'You are not authorized to view this weekly plan'
+      });
+      return;
+    }
+
+    const orders = await Order.find({ planId: plan._id }).sort({ pickupDate: 1 }).lean();
+
+    res.json({
+      success: true,
+      plan,
+      orders
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });
+  }
+}
+
+// ============================================================================
+// ADMIN WEEKLY PLANS
+// ============================================================================
+
+export async function getAdminPlans(req: Request, res: Response): Promise<void> {
+  try {
+    const { status, search, page: pageQuery = '1', limit: limitQuery = '10' } = req.query;
+    const filter: any = {};
+
+    if (status && typeof status === 'string' && status !== 'ALL') {
+      filter.status = status.toUpperCase();
+    }
+
+    if (search && typeof search === 'string' && search.trim() !== '') {
+      const escaped = search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(escaped, 'i');
+      filter.$or = [
+        { planNumber: regex },
+        { 'customer.name': regex },
+        { 'customer.phone': regex }
+      ];
+    }
+
+    const page = Math.max(1, parseInt(String(pageQuery), 10) || 1);
+    const limit = Math.max(1, Math.min(100, parseInt(String(limitQuery), 10) || 10));
+    const skip = (page - 1) * limit;
+
+    const [total, plans] = await Promise.all([
+      WeeklyPlan.countDocuments(filter),
+      WeeklyPlan.find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean()
+    ]);
+
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    res.json({
+      success: true,
+      plans,
+      total,
+      page,
+      totalPages
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });
+  }
+}
+
+export async function getAdminPlanById(req: Request, res: Response): Promise<void> {
+  try {
+    const { id } = req.params;
+    const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { planNumber: id };
+
+    const plan = await WeeklyPlan.findOne(filter).lean();
+    if (!plan) {
+      res.status(404).json({
+        success: false,
+        code: 'PLAN_NOT_FOUND',
+        message: 'Weekly plan not found'
+      });
+      return;
+    }
+
+    const orders = await Order.find({ planId: plan._id }).sort({ pickupDate: 1 }).lean();
+
+    res.json({
+      success: true,
+      plan,
+      orders
+    });
+  } catch (error: any) {
+    res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });
+  }
+}

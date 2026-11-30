@@ -1,0 +1,496 @@
+import { Request, Response } from 'express';
+import mongoose from 'mongoose';
+import { Order } from '../models/Order.js';
+import { Meal } from '../models/Meal.js';
+import { Notification } from '../models/Notification.js';
+import { hashGuestToken } from '../utils/guestToken.js';
+import { ENV } from '../config/env.js';
+import { OrderStatus, IOrderItem } from '../types/index.js';
+import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
+import { createPayloadHash, generateOrderNumber } from '../utils/idempotency.js';
+
+import { getJerusalemTodayDateString } from '../utils/dateUtils.js';
+import { WeeklyPlan } from '../models/WeeklyPlan.js';
+
+const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
+
+const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  NEW: ['PREPARING', 'CANCELLED'],
+  PREPARING: ['READY', 'CANCELLED'],
+  READY: ['COMPLETED'],
+  COMPLETED: [],
+  CANCELLED: []
+};
+
+export async function createOrder(req: Request, res: Response): Promise<void> {
+  const { customer, items, notes, idempotencyKey: bodyKey } = req.body;
+  const headerKey = req.header('Idempotency-Key');
+  const idempotencyKey = (headerKey || bodyKey || '').trim();
+
+  // Validate customer
+  if (!customer || typeof customer !== 'object') {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Customer information is required'
+    });
+    return;
+  }
+
+  const name = (customer.name || '').trim();
+  const phone = (customer.phone || '').trim();
+
+  if (!name || name.length < 2 || name.length > 100) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid customer name is required (2-100 characters)'
+    });
+    return;
+  }
+
+  if (!phone || !PHONE_REGEX.test(phone)) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Valid phone number is required (7-15 digits)'
+    });
+    return;
+  }
+
+  // Validate items
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Order must contain at least one item'
+    });
+    return;
+  }
+
+  // Clean and normalize items
+  const normalizedItems: { mealId: string; quantity: number; reviewedPrice: number }[] = [];
+  for (const item of items) {
+    if (!item.mealId || !mongoose.Types.ObjectId.isValid(item.mealId)) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Invalid meal ID in items'
+      });
+      return;
+    }
+    const qty = parseInt(item.quantity, 10);
+    if (isNaN(qty) || qty < 1) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Quantity must be at least 1'
+      });
+      return;
+    }
+    const revPrice = parseFloat(item.reviewedPrice);
+    if (isNaN(revPrice) || revPrice < 0) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Reviewed price is required for verification'
+      });
+      return;
+    }
+    normalizedItems.push({
+      mealId: item.mealId,
+      quantity: qty,
+      reviewedPrice: revPrice
+    });
+  }
+
+  // Idempotency check if key provided
+  let payloadHash = '';
+  if (idempotencyKey) {
+    payloadHash = createPayloadHash({
+      customer: { name, phone },
+      items: normalizedItems.sort((a, b) => a.mealId.localeCompare(b.mealId)),
+      notes: (notes || '').trim()
+    });
+
+    const existingOrder = await Order.findOne({ idempotencyKey });
+    if (existingOrder) {
+      if (existingOrder.idempotencyHash === payloadHash) {
+        res.status(200).json({
+          success: true,
+          isDuplicate: true,
+          orderNumber: existingOrder.orderNumber,
+          total: existingOrder.total,
+          currency: existingOrder.currency,
+          status: existingOrder.status,
+          createdAt: existingOrder.createdAt
+        });
+        return;
+      } else {
+        res.status(409).json({
+          success: false,
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: 'Idempotency key reused with different order content'
+        });
+        return;
+      }
+    }
+  }
+
+  // Fetch current meals from DB
+  const mealIds = normalizedItems.map(i => i.mealId);
+  const mealsFromDb = await Meal.find({ _id: { $in: mealIds } });
+  const mealMap = new Map(mealsFromDb.map(m => [m._id.toString(), m]));
+
+  const unavailableMeals: Array<{ mealId: string; name: { en: string; ar?: string } }> = [];
+  const priceMismatches: Array<{
+    mealId: string;
+    name: { en: string; ar?: string };
+    reviewedPrice: number;
+    currentPrice: number;
+  }> = [];
+
+  const orderItems: IOrderItem[] = [];
+  let totalInCents = 0;
+
+  for (const item of normalizedItems) {
+    const meal = mealMap.get(item.mealId);
+    if (!meal || !meal.isAvailable) {
+      unavailableMeals.push({
+        mealId: item.mealId,
+        name: meal ? meal.name : { en: 'Unknown Meal', ar: '' }
+      });
+      continue;
+    }
+
+    const reviewedPriceInCents = toMinorUnits(item.reviewedPrice);
+    if (reviewedPriceInCents !== meal.priceInCents) {
+      priceMismatches.push({
+        mealId: item.mealId,
+        name: meal.name,
+        reviewedPrice: item.reviewedPrice,
+        currentPrice: meal.price
+      });
+      continue;
+    }
+
+    const itemSubtotalInCents = meal.priceInCents * item.quantity;
+    totalInCents += itemSubtotalInCents;
+
+    orderItems.push({
+      mealId: meal._id.toString(),
+      name: {
+        en: meal.name.en,
+        ar: meal.name.ar || ''
+      },
+      unitPrice: meal.price,
+      unitPriceInCents: meal.priceInCents,
+      quantity: item.quantity,
+      subtotalInCents: itemSubtotalInCents
+    });
+  }
+
+  if (unavailableMeals.length > 0) {
+    res.status(400).json({
+      success: false,
+      code: 'MEAL_UNAVAILABLE',
+      message: 'One or more meals are currently unavailable',
+      unavailableMeals
+    });
+    return;
+  }
+
+  if (priceMismatches.length > 0) {
+    res.status(400).json({
+      success: false,
+      code: 'PRICE_MISMATCH',
+      message: 'One or more meal prices have changed. Please review your cart.',
+      priceMismatches
+    });
+    return;
+  }
+
+  const rawGuestToken = (req.headers['x-guest-token'] as string) || '';
+  const guestTokenHash = rawGuestToken.trim() ? hashGuestToken(rawGuestToken) : undefined;
+
+  const order = new Order({
+    orderNumber: generateOrderNumber(),
+    customer: {
+      name,
+      phone
+    },
+    items: orderItems,
+    total: toMajorUnits(totalInCents),
+    totalInCents,
+    currency: ENV.CURRENCY,
+    notes: (notes || '').trim(),
+    status: 'NEW',
+    idempotencyKey: idempotencyKey || undefined,
+    idempotencyHash: payloadHash || undefined,
+    guestTokenHash,
+    version: 1
+  });
+
+  await order.save();
+
+  // Atomically create Admin Notification for the new order (idempotent deduplication)
+  const eventKey = `${order._id}_NEW_ORDER`;
+  await Notification.updateOne(
+    { eventKey, recipientType: 'ADMIN', recipientHash: 'ADMIN' },
+    {
+      $setOnInsert: {
+        eventKey,
+        type: 'NEW_ORDER',
+        orderId: order._id,
+        orderNumber: order.orderNumber,
+        targetStatus: 'NEW',
+        total: order.total,
+        currency: order.currency,
+        eventTime: order.createdAt || new Date(),
+        recipientType: 'ADMIN',
+        recipientHash: 'ADMIN',
+        readBy: [],
+        isRead: false
+      }
+    },
+    { upsert: true }
+  ).catch((err) => {
+    console.error('Failed to create admin notification:', err);
+  });
+
+  res.status(201).json({
+    success: true,
+    orderNumber: order.orderNumber,
+    total: order.total,
+    currency: order.currency,
+    status: order.status,
+    createdAt: order.createdAt
+  });
+}
+
+export async function getAdminOrders(req: Request, res: Response): Promise<void> {
+  const {
+    status,
+    search,
+    startDate,
+    endDate,
+    type,
+    pickupDateFilter,
+    pickupStart,
+    pickupEnd,
+    page: pageQuery,
+    limit: limitQuery
+  } = req.query;
+  const filter: any = {};
+
+  if (status && typeof status === 'string' && status !== 'ALL') {
+    filter.status = status.toUpperCase();
+  }
+
+  // Filter by order type: 'all' | 'instant' | 'scheduled'
+  if (type && typeof type === 'string') {
+    const lowerType = type.toLowerCase();
+    if (lowerType === 'scheduled') {
+      filter.isScheduled = true;
+    } else if (lowerType === 'instant') {
+      filter.isScheduled = { $ne: true };
+    }
+  }
+
+  // Filter by pickup date
+  const today = getJerusalemTodayDateString();
+  if (pickupDateFilter === 'today') {
+    filter.pickupDate = today;
+  } else if (pickupDateFilter === 'upcoming') {
+    filter.pickupDate = { $gte: today };
+  } else if (pickupDateFilter === 'custom' || pickupStart || pickupEnd) {
+    if (pickupStart && pickupEnd) {
+      filter.pickupDate = { $gte: String(pickupStart), $lte: String(pickupEnd) };
+    } else if (pickupStart) {
+      filter.pickupDate = { $gte: String(pickupStart) };
+    } else if (pickupEnd) {
+      filter.pickupDate = { $lte: String(pickupEnd) };
+    }
+  }
+
+  if (search && typeof search === 'string' && search.trim() !== '') {
+    const term = search.trim();
+    // Escape regex special chars
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'i');
+    filter.$or = [
+      { orderNumber: regex },
+      { 'customer.name': regex },
+      { 'customer.phone': regex }
+    ];
+  }
+
+  if (startDate || endDate) {
+    filter.createdAt = {};
+    if (startDate && typeof startDate === 'string') {
+      const parsedStart = new Date(startDate);
+      if (!isNaN(parsedStart.getTime())) {
+        filter.createdAt.$gte = parsedStart;
+      }
+    }
+    if (endDate && typeof endDate === 'string') {
+      const parsedEnd = new Date(endDate);
+      if (!isNaN(parsedEnd.getTime())) {
+        filter.createdAt.$lte = parsedEnd;
+      }
+    }
+  }
+
+  const total = await Order.countDocuments(filter);
+
+  let ordersQuery = Order.find(filter).sort({ createdAt: -1 });
+
+  let page = 1;
+  let limit = total;
+  let totalPages = 1;
+
+  if (pageQuery !== undefined || limitQuery !== undefined) {
+    page = Math.max(1, parseInt(String(pageQuery || '1'), 10) || 1);
+    limit = Math.max(1, Math.min(100, parseInt(String(limitQuery || '10'), 10) || 10));
+    totalPages = Math.max(1, Math.ceil(total / limit));
+    const skip = (page - 1) * limit;
+    ordersQuery = ordersQuery.skip(skip).limit(limit);
+  }
+
+  const orders = await ordersQuery;
+
+  res.json({
+    success: true,
+    orders,
+    total,
+    page,
+    totalPages
+  });
+}
+
+export async function getAdminOrderById(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { orderNumber: id };
+  const order = await Order.findOne(filter);
+
+  if (!order) {
+    res.status(404).json({
+      success: false,
+      code: 'ORDER_NOT_FOUND',
+      message: 'Order not found'
+    });
+    return;
+  }
+
+  res.json({
+    success: true,
+    order
+  });
+}
+
+export async function updateOrderStatus(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  const { status: targetStatus, expectedStatus } = req.body;
+
+  if (!targetStatus) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Target status is required'
+    });
+    return;
+  }
+
+  const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { orderNumber: id };
+  const order = await Order.findOne(filter);
+
+  if (!order) {
+    res.status(404).json({
+      success: false,
+      code: 'ORDER_NOT_FOUND',
+      message: 'Order not found'
+    });
+    return;
+  }
+
+  // Concurrency check if expectedStatus was supplied by client
+  if (expectedStatus && order.status !== expectedStatus) {
+    res.status(409).json({
+      success: false,
+      code: 'ORDER_STATUS_CONFLICT',
+      message: 'Order status has been updated by another admin. Please refresh.',
+      currentStatus: order.status,
+      order
+    });
+    return;
+  }
+
+  // Validate state machine transition
+  const allowed = VALID_TRANSITIONS[order.status] || [];
+  if (!allowed.includes(targetStatus as OrderStatus)) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_STATUS_TRANSITION',
+      message: `Cannot transition order status from ${order.status} to ${targetStatus}`,
+      currentStatus: order.status,
+      allowedTransitions: allowed
+    });
+    return;
+  }
+
+  order.status = targetStatus as OrderStatus;
+  order.version = (order.version || 0) + 1;
+  await order.save();
+
+  // If this order belongs to a weekly plan, keep the plan synchronized
+  if (order.planId) {
+    try {
+      await WeeklyPlan.updateOne(
+        { _id: order.planId, 'days.orderId': order._id },
+        { $set: { 'days.$.status': targetStatus } }
+      );
+      const plan = await WeeklyPlan.findById(order.planId);
+      if (plan && plan.days.every((d) => ['COMPLETED', 'CANCELLED'].includes(d.status))) {
+        plan.status = plan.days.every((d) => d.status === 'CANCELLED') ? 'CANCELLED' : 'COMPLETED';
+        await plan.save();
+      }
+    } catch (err) {
+      console.error('Failed to sync order status to weekly plan:', err);
+    }
+  }
+
+  // Atomically create Customer Notification for status update (idempotent deduplication)
+  if (order.guestTokenHash && ['PREPARING', 'READY', 'COMPLETED', 'CANCELLED'].includes(targetStatus)) {
+    const eventKey = `${order._id}_STATUS_${targetStatus}`;
+    await Notification.updateOne(
+      { eventKey, recipientType: 'GUEST', recipientHash: order.guestTokenHash },
+      {
+        $setOnInsert: {
+          eventKey,
+          type: 'ORDER_STATUS_CHANGED',
+          orderId: order._id,
+          orderNumber: order.orderNumber,
+          planId: order.planId,
+          planNumber: order.planNumber,
+          pickupDate: order.pickupDate,
+          targetStatus,
+          total: order.total,
+          currency: order.currency,
+          eventTime: new Date(),
+          recipientType: 'GUEST',
+          recipientHash: order.guestTokenHash,
+          readBy: [],
+          isRead: false
+        }
+      },
+      { upsert: true }
+    ).catch((err) => {
+      console.error('Failed to create customer notification:', err);
+    });
+  }
+
+  res.json({
+    success: true,
+    order
+  });
+}

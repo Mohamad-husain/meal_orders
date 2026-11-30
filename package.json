@@ -1,0 +1,17 @@
+{
+  "name": "meal-orders-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "start:api": "npm --workspace=apps/api run dev",
+    "start:dashboard": "npm --workspace=apps/dashboard run dev",
+    "start:mobile": "npm --workspace=apps/mobile start",
+    "build:api": "npm --workspace=apps/api run build",
+    "build:dashboard": "npm --workspace=apps/dashboard run build",
+    "test:api": "npm --workspace=apps/api test",
+    "typecheck": "npm --workspace=apps/api run typecheck && npm --workspace=apps/dashboard run typecheck"
+  }
+}
