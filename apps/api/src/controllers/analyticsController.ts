@@ -3,6 +3,7 @@ import { Order } from '../models/Order.js';
 import { calculateDateRange, getDateStringInTimezone } from '../utils/dateRange.js';
 import { toMajorUnits } from '../utils/currency.js';
 import { ENV } from '../config/env.js';
+import { logSafeError } from '../utils/safeLogger.js';
 
 export async function getOverviewAnalytics(req: Request, res: Response): Promise<void> {
   try {
@@ -265,7 +266,7 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
       }))
     });
   } catch (error: any) {
-    console.error('Analytics Error:', error);
+    logSafeError('Analytics request failed', error);
     res.status(500).json({
       success: false,
       code: 'ANALYTICS_ERROR',

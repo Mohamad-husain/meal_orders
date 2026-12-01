@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import { Meal } from '../models/Meal.js';
 import { ENV } from '../config/env.js';
 import { toMinorUnits } from '../utils/currency.js';
+import { logSafeError } from '../utils/safeLogger.js';
 
 // Minimal valid PNG buffer generator (single color or pattern 120x120)
 // Using pure node buffer to ensure valid PNG magic bytes and chunk structures
@@ -216,7 +217,7 @@ async function seedDemoMeals() {
     await mongoose.disconnect();
     process.exit(0);
   } catch (err) {
-    console.error('Failed to seed demo meals:', err);
+    logSafeError('Failed to seed demo meals', err);
     process.exit(1);
   }
 }

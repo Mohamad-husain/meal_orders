@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { Notification } from '../models/Notification.js';
 import { Order } from '../models/Order.js';
 import { hashGuestToken } from '../utils/guestToken.js';
+import { logSafeError } from '../utils/safeLogger.js';
 
 // ============================================================================
 // ADMIN NOTIFICATIONS
@@ -80,7 +81,7 @@ export async function getAdminNotifications(req: Request, res: Response): Promis
       totalPages
     });
   } catch (error: any) {
-    console.error('Error fetching admin notifications:', error);
+    logSafeError('Error fetching admin notifications', error);
     res.status(500).json({
       success: false,
       code: 'SERVER_ERROR',
@@ -257,7 +258,7 @@ export async function getCustomerNotifications(req: Request, res: Response): Pro
       totalPages
     });
   } catch (error: any) {
-    console.error('Error fetching customer notifications:', error);
+    logSafeError('Error fetching customer notifications', error);
     res.status(500).json({
       success: false,
       code: 'SERVER_ERROR',

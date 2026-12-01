@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { Admin } from '../models/Admin.js';
 import { ENV } from '../config/env.js';
+import { logSafeError } from '../utils/safeLogger.js';
 
 function parseArgs(): { email?: string; password?: string } {
   const args = process.argv.slice(2);
@@ -60,7 +61,7 @@ async function seedAdmin() {
     await mongoose.disconnect();
     process.exit(0);
   } catch (err) {
-    console.error('Failed to seed admin:', err);
+    logSafeError('Failed to seed admin', err);
     process.exit(1);
   }
 }

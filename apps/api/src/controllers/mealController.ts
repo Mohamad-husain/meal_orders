@@ -10,12 +10,14 @@ export function formatImageUrl(imagePath: string, req?: Request): string {
     return imagePath;
   }
   
-  // If request has host header and BASE_URL is default localhost, dynamically construct host
+  // Keep local development image URLs reachable from a phone on the same network.
   const host = req?.get('host');
   const protocol = req?.protocol || 'http';
-  const base = ENV.BASE_URL.includes('localhost') && host ? `${protocol}://${host}` : ENV.BASE_URL;
+  const configuredBase = ENV.BASE_URL.replace(/\/+$/, '');
+  const isLocalBase = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(configuredBase);
+  const base = isLocalBase && host ? `${protocol}://${host}` : configuredBase;
   const cleanPath = imagePath.startsWith('/') ? imagePath : `/${imagePath}`;
-  return `${base}${cleanPath}`;
+  return `${base}/${cleanPath.replace(/^\/+/, '')}`;
 }
 
 export async function getPublicMeals(req: Request, res: Response): Promise<void> {

@@ -8,6 +8,7 @@ import { hashGuestToken } from '../utils/guestToken.js';
 import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber, generatePlanNumber } from '../utils/idempotency.js';
 import { isValidDateString, isDateInPast, getDaysDiff } from '../utils/dateUtils.js';
+import { logSafeError } from '../utils/safeLogger.js';
 
 const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
 
@@ -428,7 +429,7 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
       },
       { upsert: true }
     ).catch((err) => {
-      console.error('Failed to create admin notification for new plan:', err);
+      logSafeError('Failed to create admin notification for new plan', err);
     });
 
     res.status(201).json({
@@ -437,7 +438,7 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
       orders: insertedOrders
     });
   } catch (error: any) {
-    console.error('Error creating weekly plan:', error);
+    logSafeError('Error creating weekly plan', error);
     // Cleanup if partially inserted
     if (createdOrderIds.length > 0) {
       await Order.deleteMany({ _id: { $in: createdOrderIds } }).catch(() => {});

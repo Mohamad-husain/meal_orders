@@ -10,6 +10,7 @@ import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber } from '../utils/idempotency.js';
 
 import { getJerusalemTodayDateString } from '../utils/dateUtils.js';
+import { logSafeError } from '../utils/safeLogger.js';
 import { WeeklyPlan } from '../models/WeeklyPlan.js';
 
 const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
@@ -255,7 +256,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     },
     { upsert: true }
   ).catch((err) => {
-    console.error('Failed to create admin notification:', err);
+    logSafeError('Failed to create admin notification', err);
   });
 
   res.status(201).json({
@@ -455,7 +456,7 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
         await plan.save();
       }
     } catch (err) {
-      console.error('Failed to sync order status to weekly plan:', err);
+      logSafeError('Failed to sync order status to weekly plan', err);
     }
   }
 
@@ -485,7 +486,7 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
       },
       { upsert: true }
     ).catch((err) => {
-      console.error('Failed to create customer notification:', err);
+      logSafeError('Failed to create customer notification', err);
     });
   }
 
