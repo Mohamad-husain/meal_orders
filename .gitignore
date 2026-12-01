@@ -12,6 +12,7 @@ node_modules/
 /apps/api/uploads/
 
 # Build output and generated files
+/bilud-apk/
 **/dist/
 **/build/
 **/coverage/
