@@ -577,7 +577,7 @@ export const OrdersPage: React.FC = () => {
                     </td>
                     <td>
                       <span className="total-price-cell">
-                        {formatCurrency(order.total)}
+                        {formatCurrency(order.total, order.currency)}
                       </span>
                     </td>
                     <td>
@@ -664,7 +664,7 @@ export const OrdersPage: React.FC = () => {
 
                 <div className="mobile-card-footer">
                   <div className="mobile-price-time">
-                    <span className="mobile-total">{formatCurrency(order.total)}</span>
+                    <span className="mobile-total">{formatCurrency(order.total, order.currency)}</span>
                     <span className="mobile-time">{formatDateTime(order.createdAt)}</span>
                   </div>
                   <div className="mobile-card-actions">
@@ -787,7 +787,7 @@ export const OrdersPage: React.FC = () => {
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                            <strong style={{ fontSize: '1.1rem' }}>{formatCurrency(plan.total)}</strong>
+                            <strong style={{ fontSize: '1.1rem' }}>{formatCurrency(plan.total, plan.currency)}</strong>
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
@@ -827,7 +827,7 @@ export const OrdersPage: React.FC = () => {
                                   </div>
 
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ fontWeight: 600 }}>{formatCurrency(day.dayTotal)}</span>
+                                    <span style={{ fontWeight: 600 }}>{formatCurrency(day.dayTotal, plan.currency)}</span>
                                     <button
                                       type="button"
                                       className="btn btn-secondary btn-sm"
@@ -891,7 +891,7 @@ export const OrdersPage: React.FC = () => {
             <div className="modal-order-summary">
               <span>{t('orders.orderNumber')}: <strong>{cancellingOrder.orderNumber}</strong></span>
               <span>{t('orders.customer')}: <strong>{cancellingOrder.customer?.name}</strong></span>
-              <span>{t('orders.total')}: <strong>{formatCurrency(cancellingOrder.total)}</strong></span>
+              <span>{t('orders.total')}: <strong>{formatCurrency(cancellingOrder.total, cancellingOrder.currency)}</strong></span>
             </div>
             <div className="modal-actions">
               <button

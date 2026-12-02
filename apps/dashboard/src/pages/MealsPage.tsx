@@ -6,6 +6,7 @@ import {
   XCircle,
   Image as ImageIcon,
   AlertCircle,
+  AlertTriangle,
   Search,
   X
 } from 'lucide-react';
@@ -17,6 +18,8 @@ interface MealItem {
   name: { en: string; ar?: string };
   description?: { en?: string; ar?: string };
   price: number;
+  currency?: string;
+  needsCurrencyUpdate?: boolean;
   image: string;
   imageUrl?: string;
   isAvailable: boolean;
@@ -30,7 +33,7 @@ export const MealsPage: React.FC = () => {
 
   // Search & Filter
   const [searchTerm, setSearchTerm] = useState('');
-  const [availFilter, setAvailFilter] = useState<'ALL' | 'AVAILABLE' | 'UNAVAILABLE'>('ALL');
+  const [availFilter, setAvailFilter] = useState<'ALL' | 'AVAILABLE' | 'UNAVAILABLE' | 'NEEDS_KD'>('ALL');
 
   // Form State
   const [nameEn, setNameEn] = useState('');
@@ -76,13 +79,21 @@ export const MealsPage: React.FC = () => {
     setIsModalOpen(true);
   };
 
+  const isLegacyMeal = (meal: MealItem) =>
+    Boolean(meal.needsCurrencyUpdate) || (meal.currency ? meal.currency.toUpperCase() !== 'KWD' : true);
+
+  const legacyMealsCount = useMemo(
+    () => meals.filter((m) => isLegacyMeal(m)).length,
+    [meals]
+  );
+
   const handleOpenEditModal = (meal: MealItem) => {
     setEditingMeal(meal);
     setNameEn(meal.name.en || '');
     setNameAr(meal.name.ar || '');
     setDescEn(meal.description?.en || '');
     setDescAr(meal.description?.ar || '');
-    setPrice(meal.price.toString());
+    setPrice(isLegacyMeal(meal) ? '' : meal.price.toFixed(3));
     setIsAvailable(meal.isAvailable);
     setImageFile(null);
     setImagePreview(meal.imageUrl || getFullImageUrl(meal.image));
@@ -130,10 +141,14 @@ export const MealsPage: React.FC = () => {
       return;
     }
     const numPrice = parseFloat(price);
-    if (isNaN(numPrice) || numPrice <= 0) {
-      setFormError('Please enter a valid positive price');
+    const priceInFils = Number.isFinite(numPrice)
+      ? Math.round(Number((numPrice * 1000).toFixed(6)))
+      : 0;
+    if (!Number.isFinite(numPrice) || numPrice <= 0 || priceInFils < 1) {
+      setFormError(t('meals.invalidKdPrice'));
       return;
     }
+    const normalizedPrice = (priceInFils / 1000).toFixed(3);
 
     setSubmitting(true);
     try {
@@ -152,7 +167,7 @@ export const MealsPage: React.FC = () => {
         formData.append('descAr', descAr.trim());
         formData.append('description[ar]', descAr.trim());
       }
-      formData.append('price', numPrice.toString());
+      formData.append('price', normalizedPrice);
       formData.append('isAvailable', String(isAvailable));
 
       if (imageFile) {
@@ -183,9 +198,10 @@ export const MealsPage: React.FC = () => {
   // Filtered meals
   const filteredMeals = useMemo(() => {
     return meals.filter((meal) => {
-      // Availability filter
+      // Availability / legacy currency filter
       if (availFilter === 'AVAILABLE' && !meal.isAvailable) return false;
       if (availFilter === 'UNAVAILABLE' && meal.isAvailable) return false;
+      if (availFilter === 'NEEDS_KD' && !isLegacyMeal(meal)) return false;
 
       // Search term
       if (searchTerm.trim()) {
@@ -220,6 +236,29 @@ export const MealsPage: React.FC = () => {
           <span>{t('meals.addMeal')}</span>
         </button>
       </div>
+
+      {/* Legacy currency alert banner */}
+      {legacyMealsCount > 0 && (
+        <div
+          className="alert-banner alert-warning"
+          role="alert"
+          style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <AlertTriangle size={18} />
+            <span>{t('meals.legacyCurrencyBanner').replace('{{count}}', String(legacyMealsCount))}</span>
+          </div>
+          {availFilter !== 'NEEDS_KD' && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setAvailFilter('NEEDS_KD')}
+            >
+              {t('meals.filterNeedsKd')} ({legacyMealsCount})
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Search & Filter Toolbar */}
       <div className="meals-toolbar card">
@@ -265,6 +304,15 @@ export const MealsPage: React.FC = () => {
           >
             {t('meals.filterUnavailable')}
           </button>
+          {legacyMealsCount > 0 && (
+            <button
+              type="button"
+              className={`filter-pill ${availFilter === 'NEEDS_KD' ? 'active' : ''}`}
+              onClick={() => setAvailFilter('NEEDS_KD')}
+            >
+              {t('meals.filterNeedsKd')} ({legacyMealsCount})
+            </button>
+          )}
         </div>
       </div>
 
@@ -317,8 +365,18 @@ export const MealsPage: React.FC = () => {
               <div className="meal-card-content">
                 <div className="meal-card-title-row">
                   <h3 className="meal-card-title">{getLocalizedText(meal.name)}</h3>
-                  <span className="meal-card-price">{formatCurrency(meal.price)}</span>
+                  <span className="meal-card-price" dir="ltr">
+                    {formatCurrency(meal.price, meal.currency || 'EGP')}
+                  </span>
                 </div>
+
+                {isLegacyMeal(meal) && (
+                  <div style={{ marginBottom: '8px' }}>
+                    <span className="badge badge-status-preparing">
+                      {t('meals.needsKdBadge')}
+                    </span>
+                  </div>
+                )}
 
                 {meal.description && (
                   <p className="meal-card-desc">
@@ -329,11 +387,11 @@ export const MealsPage: React.FC = () => {
                 <div className="meal-card-actions">
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
+                    className={`btn btn-sm ${isLegacyMeal(meal) ? 'btn-primary' : 'btn-secondary'}`}
                     onClick={() => handleOpenEditModal(meal)}
                   >
                     <Edit2 size={15} />
-                    <span>{t('meals.editMeal')}</span>
+                    <span>{isLegacyMeal(meal) ? t('meals.setKdPrice') : t('meals.editMeal')}</span>
                   </button>
 
                   <button
@@ -384,6 +442,18 @@ export const MealsPage: React.FC = () => {
               <div className="alert-banner alert-error" role="alert">
                 <AlertCircle size={18} />
                 <span>{formError}</span>
+              </div>
+            )}
+
+            {editingMeal && isLegacyMeal(editingMeal) && (
+              <div className="alert-banner alert-warning" role="note" style={{ marginBottom: '12px' }}>
+                <AlertTriangle size={18} />
+                <span>
+                  {t('meals.legacyPriceReference').replace(
+                    '{{price}}',
+                    formatCurrency(editingMeal.price, editingMeal.currency || 'EGP')
+                  )}
+                </span>
               </div>
             )}
 
@@ -443,12 +513,13 @@ export const MealsPage: React.FC = () => {
                   <input
                     id="meal-price"
                     type="number"
-                    step="0.5"
-                    min="0.5"
+                    step="0.001"
+                    min="0.001"
+                    dir="ltr"
                     value={price}
                     onChange={(e) => setPrice(e.target.value)}
                     required
-                    placeholder="35.00"
+                    placeholder="1.250"
                   />
                 </div>
                 <div className="form-group checkbox-form-group">

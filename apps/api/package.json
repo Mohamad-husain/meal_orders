@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "seed:admin": "tsx src/scripts/seed-admin.ts",
-    "seed:demo": "tsx src/scripts/seed-demo.ts"
+    "seed:demo": "tsx src/scripts/seed-demo.ts",
+    "migrate:legacy-currency": "tsx src/scripts/backfill-legacy-currency.ts"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

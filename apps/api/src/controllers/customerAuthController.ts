@@ -6,6 +6,7 @@ import { Order } from '../models/Order.js';
 import { ENV } from '../config/env.js';
 import { AuthRequest } from '../types/index.js';
 import {
+  isValidCustomerPassword,
   isValidEmail,
   isValidPhone,
   normalizeEmail,
@@ -56,7 +57,7 @@ export async function register(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  if (!rawPassword || rawPassword.length < 6 || rawPassword.length > 128) {
+  if (!isValidCustomerPassword(rawPassword)) {
     res.status(400).json({
       success: false,
       code: 'VALIDATION_ERROR',
@@ -97,7 +98,12 @@ export async function register(req: Request, res: Response): Promise<void> {
     });
 
     const token = jwt.sign(
-      { id: customer._id.toString(), email: customer.email, role: 'customer' },
+      {
+        id: customer._id.toString(),
+        email: customer.email,
+        role: 'customer',
+        tokenVersion: customer.tokenVersion ?? 0
+      },
       ENV.JWT_SECRET,
       { expiresIn: ENV.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
     );
@@ -199,7 +205,12 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   const token = jwt.sign(
-    { id: customer._id.toString(), email: customer.email, role: 'customer' },
+    {
+      id: customer._id.toString(),
+      email: customer.email,
+      role: 'customer',
+      tokenVersion: customer.tokenVersion ?? 0
+    },
     ENV.JWT_SECRET,
     { expiresIn: ENV.JWT_EXPIRES_IN as jwt.SignOptions['expiresIn'] }
   );

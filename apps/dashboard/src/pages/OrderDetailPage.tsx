@@ -338,27 +338,36 @@ export const OrderDetailPage: React.FC = () => {
           <div className="card items-breakdown-card">
             <h3 className="card-title">{t('orderDetail.itemsTitle')}</h3>
             <div className="order-items-table">
-              {order.items.map((item, index) => (
-                <div key={index} className="order-item-detail-row">
-                  <div className="item-detail-info">
-                    <span className="item-detail-name">
-                      {getLocalizedText(item.name)}
-                    </span>
-                    <span className="item-detail-calc">
-                      {item.quantity} × {formatCurrency(item.unitPrice)}
-                    </span>
+              {order.items.map((item, index) => {
+                const isKwd = (order.currency || 'EGP').toUpperCase() === 'KWD';
+                const factor = isKwd ? 1000 : 100;
+                const itemSubtotal =
+                  typeof item.subtotalInCents === 'number'
+                    ? item.subtotalInCents / factor
+                    : Math.round(item.unitPrice * factor) * item.quantity / factor;
+
+                return (
+                  <div key={index} className="order-item-detail-row">
+                    <div className="item-detail-info">
+                      <span className="item-detail-name">
+                        {getLocalizedText(item.name)}
+                      </span>
+                      <span className="item-detail-calc">
+                        {item.quantity} × {formatCurrency(item.unitPrice, order.currency)}
+                      </span>
+                    </div>
+                    <div className="item-detail-total">
+                      {formatCurrency(itemSubtotal, order.currency)}
+                    </div>
                   </div>
-                  <div className="item-detail-total">
-                    {formatCurrency(item.unitPrice * item.quantity)}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="order-total-summary">
               <div className="total-line">
                 <span className="total-label">{t('orderDetail.total')}</span>
-                <span className="total-val">{formatCurrency(order.total)}</span>
+                <span className="total-val">{formatCurrency(order.total, order.currency)}</span>
               </div>
             </div>
           </div>

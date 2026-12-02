@@ -82,7 +82,7 @@ const weeklyPlanSchema = new Schema<IWeeklyPlanDoc>(
     total: {
       type: Number,
       required: true,
-      min: 0.01
+      min: 0.001
     },
     totalInCents: {
       type: Number,

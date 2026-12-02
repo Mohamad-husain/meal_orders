@@ -31,7 +31,7 @@ export const ENV = {
   JWT_SECRET,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   COOKIE_NAME: 'admin_token',
-  CURRENCY: process.env.CURRENCY || 'EGP',
+  CURRENCY: (process.env.CURRENCY || 'KWD').trim().toUpperCase(),
   APP_TIMEZONE: resolveAppTimezone(process.env.APP_TIMEZONE || process.env.TIMEZONE),
   UPLOAD_DIR: process.env.UPLOAD_DIR || path.resolve(process.cwd(), 'uploads'),
   // Base URL is crucial so mobile devices on LAN can resolve images

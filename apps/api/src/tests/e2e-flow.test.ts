@@ -94,7 +94,8 @@ describe('Full End-to-End Meal Orders Journey', () => {
     expect(res.body.meal.name.en).toBe('Supreme Zinger Burger');
     expect(res.body.meal.name.ar).toBe('برغر زنجر سوبريم');
     expect(res.body.meal.price).toBe(48.5);
-    expect(res.body.meal.priceInCents).toBe(4850);
+    expect(res.body.meal.priceInCents).toBe(48500);
+    expect(res.body.meal.currency).toBe('KWD');
     expect(res.body.meal.isAvailable).toBe(true);
 
     createdMealId = res.body.meal._id;

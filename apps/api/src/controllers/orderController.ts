@@ -7,7 +7,13 @@ import { Customer } from '../models/Customer.js';
 import { Notification } from '../models/Notification.js';
 import { ENV } from '../config/env.js';
 import { AuthRequest, OrderStatus, IOrderItem } from '../types/index.js';
-import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
+import {
+  getCurrencyDecimals,
+  LEGACY_DEFAULT_CURRENCY,
+  resolveCurrencyCode,
+  toMajorUnits,
+  toMinorUnits
+} from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber } from '../utils/idempotency.js';
 import { calculateDateRange } from '../utils/dateRange.js';
 import { getJerusalemTodayDateString, isValidDateString } from '../utils/dateUtils.js';
@@ -150,17 +156,24 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
     }
   }
 
-  // Fetch current meals from DB
+  // Fetch current meals from DB (lean so missing legacy currency isn't masked)
   const mealIds = normalizedItems.map(i => i.mealId);
-  const mealsFromDb = await Meal.find({ _id: { $in: mealIds } });
+  const mealsFromDb = await Meal.find({ _id: { $in: mealIds } }).lean();
   const mealMap = new Map(mealsFromDb.map(m => [m._id.toString(), m]));
 
   const unavailableMeals: Array<{ mealId: string; name: { en: string; ar?: string } }> = [];
+  const currencyMismatches: Array<{
+    mealId: string;
+    name: { en: string; ar?: string };
+    mealCurrency: string;
+    requiredCurrency: string;
+  }> = [];
   const priceMismatches: Array<{
     mealId: string;
     name: { en: string; ar?: string };
     reviewedPrice: number;
     currentPrice: number;
+    currency: string;
   }> = [];
 
   const orderItems: IOrderItem[] = [];
@@ -176,18 +189,32 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
       continue;
     }
 
-    const reviewedPriceInCents = toMinorUnits(item.reviewedPrice);
-    if (reviewedPriceInCents !== meal.priceInCents) {
-      priceMismatches.push({
+    const mealCurrency = resolveCurrencyCode(meal.currency, LEGACY_DEFAULT_CURRENCY);
+    if (mealCurrency !== ENV.CURRENCY) {
+      currencyMismatches.push({
         mealId: item.mealId,
         name: meal.name,
-        reviewedPrice: item.reviewedPrice,
-        currentPrice: meal.price
+        mealCurrency,
+        requiredCurrency: ENV.CURRENCY
       });
       continue;
     }
 
-    const itemSubtotalInCents = meal.priceInCents * item.quantity;
+    const mealPriceInMinor = toMinorUnits(meal.price, ENV.CURRENCY);
+    const reviewedPriceInMinor = toMinorUnits(item.reviewedPrice, ENV.CURRENCY);
+    if (reviewedPriceInMinor !== mealPriceInMinor) {
+      priceMismatches.push({
+        mealId: item.mealId,
+        name: meal.name,
+        reviewedPrice: item.reviewedPrice,
+        currentPrice: toMajorUnits(mealPriceInMinor, ENV.CURRENCY),
+        currency: ENV.CURRENCY
+      });
+      continue;
+    }
+
+    const unitPrice = toMajorUnits(mealPriceInMinor, ENV.CURRENCY);
+    const itemSubtotalInCents = mealPriceInMinor * item.quantity;
     totalInCents += itemSubtotalInCents;
 
     orderItems.push({
@@ -196,8 +223,8 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
         en: meal.name.en,
         ar: meal.name.ar || ''
       },
-      unitPrice: meal.price,
-      unitPriceInCents: meal.priceInCents,
+      unitPrice,
+      unitPriceInCents: mealPriceInMinor,
       quantity: item.quantity,
       subtotalInCents: itemSubtotalInCents
     });
@@ -209,6 +236,16 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
       code: 'MEAL_UNAVAILABLE',
       message: 'One or more meals are currently unavailable',
       unavailableMeals
+    });
+    return;
+  }
+
+  if (currencyMismatches.length > 0) {
+    res.status(400).json({
+      success: false,
+      code: 'MEAL_CURRENCY_MISMATCH',
+      message: `One or more meals still have legacy currency pricing and cannot be ordered in ${ENV.CURRENCY} until updated`,
+      currencyMismatches
     });
     return;
   }
@@ -232,7 +269,7 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
       phone
     },
     items: orderItems,
-    total: toMajorUnits(totalInCents),
+    total: toMajorUnits(totalInCents, ENV.CURRENCY),
     totalInCents,
     currency: ENV.CURRENCY,
     notes: (notes || '').trim(),
@@ -368,11 +405,14 @@ export async function getAdminOrders(req: Request, res: Response): Promise<void>
     ordersQuery = ordersQuery.skip(skip).limit(limit);
   }
 
-  const orders = await ordersQuery;
+  const orders = await ordersQuery.lean();
 
   res.json({
     success: true,
-    orders,
+    orders: orders.map((o) => ({
+      ...o,
+      currency: resolveCurrencyCode(o.currency, LEGACY_DEFAULT_CURRENCY)
+    })),
     total,
     page,
     totalPages
@@ -382,7 +422,7 @@ export async function getAdminOrders(req: Request, res: Response): Promise<void>
 export async function getAdminOrderById(req: Request, res: Response): Promise<void> {
   const { id } = req.params;
   const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { orderNumber: id };
-  const order = await Order.findOne(filter);
+  const order = await Order.findOne(filter).lean();
 
   if (!order) {
     res.status(404).json({
@@ -395,7 +435,10 @@ export async function getAdminOrderById(req: Request, res: Response): Promise<vo
 
   res.json({
     success: true,
-    order
+    order: {
+      ...order,
+      currency: resolveCurrencyCode(order.currency, LEGACY_DEFAULT_CURRENCY)
+    }
   });
 }
 
@@ -641,7 +684,7 @@ export async function exportAdminOrders(req: Request, res: Response): Promise<vo
     { header: isAr ? 'اسم العميل' : 'Customer Name', key: 'customerName', width: 24, style: { numFmt: '@' } },
     { header: isAr ? 'الهاتف' : 'Phone', key: 'customerPhone', width: 18, style: { numFmt: '@' } },
     { header: isAr ? 'الأصناف والكميات' : 'Items & Quantities', key: 'items', width: 42, style: { numFmt: '@' } },
-    { header: isAr ? 'الإجمالي' : 'Total', key: 'total', width: 14, style: { numFmt: '0.00' } },
+    { header: isAr ? 'الإجمالي' : 'Total', key: 'total', width: 14, style: { numFmt: '0.000' } },
     { header: isAr ? 'العملة' : 'Currency', key: 'currency', width: 10, style: { numFmt: '@' } },
     { header: isAr ? 'الحالة' : 'Status', key: 'status', width: 18, style: { numFmt: '@' } }
   ];
@@ -662,6 +705,8 @@ export async function exportAdminOrders(req: Request, res: Response): Promise<vo
 
     const statusText = STATUS_LABELS[lang][order.status] || String(order.status || '');
     const createdAtText = formatOrderTimestampInTimezone(order.createdAt, resolvedTimezone);
+    const orderCurrency = resolveCurrencyCode(order.currency, LEGACY_DEFAULT_CURRENCY);
+    const decimals = getCurrencyDecimals(orderCurrency);
 
     const row = sheet.addRow({
       orderNumber: String(order.orderNumber || ''),
@@ -670,7 +715,7 @@ export async function exportAdminOrders(req: Request, res: Response): Promise<vo
       customerPhone: String(order.customer?.phone || ''),
       items: String(itemsSummary),
       total: Number(order.total || 0),
-      currency: String(order.currency || ENV.CURRENCY),
+      currency: orderCurrency,
       status: String(statusText)
     });
 
@@ -682,7 +727,7 @@ export async function exportAdminOrders(req: Request, res: Response): Promise<vo
       cell.value = String(cell.value ?? '');
       cell.numFmt = '@';
     }
-    row.getCell('total').numFmt = '0.00';
+    row.getCell('total').numFmt = decimals === 3 ? '0.000' : '0.00';
   }
 
   const buffer = await workbook.xlsx.writeBuffer();

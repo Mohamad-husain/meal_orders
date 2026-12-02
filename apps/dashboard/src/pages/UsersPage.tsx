@@ -13,8 +13,12 @@ import {
   Phone,
   Calendar,
   AlertTriangle,
+  AlertCircle,
   ShoppingBag,
-  CheckCircle2
+  CheckCircle2,
+  Edit2,
+  KeyRound,
+  EyeOff
 } from 'lucide-react';
 import { apiRequest } from '../api/client.js';
 import { useLanguage } from '../context/LanguageContext.js';
@@ -82,6 +86,22 @@ export const UsersPage: React.FC = () => {
   // Confirm Enable/Disable Modal state
   const [confirmUser, setConfirmUser] = useState<AdminCustomer | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+
+  // Edit User Details Modal state
+  const [editingUser, setEditingUser] = useState<AdminCustomer | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editError, setEditError] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Change Password Modal state
+  const [passwordUser, setPasswordUser] = useState<AdminCustomer | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
@@ -153,6 +173,135 @@ export const UsersPage: React.FC = () => {
       alert(err.message || t('common.error'));
     } finally {
       setUpdatingStatus(false);
+    }
+  };
+
+  const openEditModal = (user: AdminCustomer) => {
+    setEditingUser(user);
+    setEditUsername(user.username || '');
+    setEditEmail(user.email || '');
+    setEditPhone(user.phone || '');
+    setEditError('');
+  };
+
+  const closeEditModal = () => {
+    if (savingEdit) return;
+    setEditingUser(null);
+    setEditError('');
+  };
+
+  const handleSaveUserEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setEditError('');
+
+    const trimmedUsername = editUsername.trim();
+    const trimmedEmail = editEmail.trim().toLowerCase();
+    const normalizedPhone = editPhone.trim().replace(/[\s\-().]/g, '').replace(/^00/, '+');
+
+    if (trimmedUsername.length < 2 || trimmedUsername.length > 100) {
+      setEditError(t('users.usernameMinError'));
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) || trimmedEmail.length > 254) {
+      setEditError(t('users.emailInvalidError'));
+      return;
+    }
+
+    if (!/^[+]?\d{7,15}$/.test(normalizedPhone)) {
+      setEditError(t('users.phoneInvalidError'));
+      return;
+    }
+
+    try {
+      setSavingEdit(true);
+      const res = await apiRequest<{ success: boolean; user: AdminCustomer }>(
+        `/api/admin/users/${editingUser._id}`,
+        {
+          method: 'PATCH',
+          data: {
+            username: trimmedUsername,
+            email: trimmedEmail,
+            phone: normalizedPhone
+          }
+        }
+      );
+
+      if (res.success && res.user) {
+        setUsers((prev) =>
+          prev.map((u) => (u._id === res.user._id ? { ...u, ...res.user } : u))
+        );
+        if (selectedUser && selectedUser._id === res.user._id) {
+          setSelectedUser((prev) => (prev ? { ...prev, ...res.user } : prev));
+        }
+        setEditingUser(null);
+        setFeedbackMessage(t('users.profileUpdated'));
+        setTimeout(() => setFeedbackMessage(null), 5000);
+        await fetchUsers();
+      }
+    } catch (err: any) {
+      setEditError(err.message || t('common.error'));
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const openPasswordModal = (user: AdminCustomer) => {
+    setPasswordUser(user);
+    setNewPassword('');
+    setConfirmPassword('');
+    setShowNewPassword(false);
+    setPasswordError('');
+  };
+
+  const closePasswordModal = () => {
+    if (savingPassword) return;
+    setPasswordUser(null);
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordError('');
+  };
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passwordUser) return;
+    setPasswordError('');
+
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      setPasswordError(t('users.passwordMinError'));
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      setPasswordError(t('users.passwordMismatchError'));
+      return;
+    }
+
+    try {
+      setSavingPassword(true);
+      const res = await apiRequest<{ success: boolean; user: AdminCustomer }>(
+        `/api/admin/users/${passwordUser._id}/password`,
+        {
+          method: 'PATCH',
+          data: {
+            password: newPassword,
+            confirmPassword
+          }
+        }
+      );
+
+      if (res.success) {
+        setPasswordUser(null);
+        setNewPassword('');
+        setConfirmPassword('');
+        setFeedbackMessage(t('users.passwordUpdated'));
+        setTimeout(() => setFeedbackMessage(null), 5000);
+      }
+    } catch (err: any) {
+      setPasswordError(err.message || t('common.error'));
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -334,6 +483,22 @@ export const UsersPage: React.FC = () => {
                           <Eye size={16} />
                           <span>{t('users.viewDetails')}</span>
                         </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => openEditModal(user)}
+                        >
+                          <Edit2 size={15} />
+                          <span>{t('users.editDetails')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openPasswordModal(user)}
+                        >
+                          <KeyRound size={15} />
+                          <span>{t('users.changePassword')}</span>
+                        </button>
                         {user.isActive ? (
                           <button
                             type="button"
@@ -393,7 +558,7 @@ export const UsersPage: React.FC = () => {
                   <span className="mobile-time">
                     {t('users.ordersCount')}: <strong>{user.ordersCount ?? 0}</strong>
                   </span>
-                  <div className="mobile-card-actions">
+                  <div className="mobile-card-actions" style={{ flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -401,6 +566,22 @@ export const UsersPage: React.FC = () => {
                     >
                       <Eye size={16} />
                       <span>{t('users.viewDetails')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openEditModal(user)}
+                    >
+                      <Edit2 size={15} />
+                      <span>{t('users.editDetails')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => openPasswordModal(user)}
+                    >
+                      <KeyRound size={15} />
+                      <span>{t('users.changePassword')}</span>
                     </button>
                     {user.isActive ? (
                       <button
@@ -500,32 +681,50 @@ export const UsersPage: React.FC = () => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
               <h3 style={{ fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <ShoppingBag size={18} />
                 <span>
                   {t('users.linkedOrdersTitle')} ({ordersTotal})
                 </span>
               </h3>
-              {selectedUser.isActive ? (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className="btn btn-outline-danger btn-sm"
-                  onClick={() => setConfirmUser(selectedUser)}
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => openEditModal(selectedUser)}
                 >
-                  <UserX size={15} />
-                  <span>{t('users.disable')}</span>
+                  <Edit2 size={15} />
+                  <span>{t('users.editDetails')}</span>
                 </button>
-              ) : (
                 <button
                   type="button"
-                  className="btn btn-success btn-sm"
-                  onClick={() => setConfirmUser(selectedUser)}
+                  className="btn btn-outline btn-sm"
+                  onClick={() => openPasswordModal(selectedUser)}
                 >
-                  <UserCheck size={15} />
-                  <span>{t('users.enable')}</span>
+                  <KeyRound size={15} />
+                  <span>{t('users.changePassword')}</span>
                 </button>
-              )}
+                {selectedUser.isActive ? (
+                  <button
+                    type="button"
+                    className="btn btn-outline-danger btn-sm"
+                    onClick={() => setConfirmUser(selectedUser)}
+                  >
+                    <UserX size={15} />
+                    <span>{t('users.disable')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    onClick={() => setConfirmUser(selectedUser)}
+                  >
+                    <UserCheck size={15} />
+                    <span>{t('users.enable')}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div style={{ maxHeight: '45vh', overflowY: 'auto' }}>
@@ -573,7 +772,7 @@ export const UsersPage: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <strong>{formatCurrency(ord.total)}</strong>
+                        <strong>{formatCurrency(ord.total, ord.currency)}</strong>
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
@@ -600,6 +799,198 @@ export const UsersPage: React.FC = () => {
                 {t('common.close')}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Customer Details Modal */}
+      {editingUser && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ zIndex: 250 }}>
+          <div className="modal-box">
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Edit2 size={20} className="text-primary" />
+                <h2 className="modal-title">{t('users.editModalTitle')}</h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-icon-btn"
+                onClick={closeEditModal}
+                disabled={savingEdit}
+                aria-label={t('common.close')}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="alert-banner alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{editError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveUserEdit} className="modal-form">
+              <div className="form-group">
+                <label htmlFor="edit-customer-username">{t('users.username')} *</label>
+                <input
+                  id="edit-customer-username"
+                  type="text"
+                  value={editUsername}
+                  onChange={(e) => setEditUsername(e.target.value)}
+                  disabled={savingEdit}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="edit-customer-email">{t('users.email')} *</label>
+                <input
+                  id="edit-customer-email"
+                  type="email"
+                  dir="ltr"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  disabled={savingEdit}
+                  required
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="edit-customer-phone">{t('users.phone')} *</label>
+                <input
+                  id="edit-customer-phone"
+                  type="text"
+                  dir="ltr"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  disabled={savingEdit}
+                  required
+                />
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeEditModal}
+                  disabled={savingEdit}
+                >
+                  {t('users.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingEdit}
+                >
+                  {savingEdit ? t('users.saving') : t('users.saveChanges')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Change Customer Password Modal */}
+      {passwordUser && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" style={{ zIndex: 250 }}>
+          <div className="modal-box">
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <KeyRound size={20} className="text-primary" />
+                <h2 className="modal-title">{t('users.changePasswordTitle')}</h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-icon-btn"
+                onClick={closePasswordModal}
+                disabled={savingPassword}
+                aria-label={t('common.close')}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <p className="modal-message" style={{ marginBottom: '12px' }}>
+              {t('users.changePasswordHint').replace('{{name}}', passwordUser.username)}
+            </p>
+
+            {passwordError && (
+              <div className="alert-banner alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{passwordError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSavePassword} className="modal-form">
+              <div className="form-group">
+                <label htmlFor="customer-new-password">{t('users.newPassword')} *</label>
+                <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                  <input
+                    id="customer-new-password"
+                    type={showNewPassword ? 'text' : 'password'}
+                    dir="ltr"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder={t('users.passwordPlaceholder')}
+                    disabled={savingPassword}
+                    autoComplete="new-password"
+                    required
+                    style={{ width: '100%', paddingInlineEnd: '40px' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((prev) => !prev)}
+                    aria-label={showNewPassword ? t('users.hidePassword') : t('users.showPassword')}
+                    style={{
+                      position: 'absolute',
+                      insetInlineEnd: '10px',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      color: 'var(--text-muted)',
+                      display: 'flex',
+                      alignItems: 'center'
+                    }}
+                  >
+                    {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="customer-confirm-password">{t('users.confirmPassword')} *</label>
+                <input
+                  id="customer-confirm-password"
+                  type={showNewPassword ? 'text' : 'password'}
+                  dir="ltr"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder={t('users.passwordPlaceholder')}
+                  disabled={savingPassword}
+                  autoComplete="new-password"
+                  required
+                />
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closePasswordModal}
+                  disabled={savingPassword}
+                >
+                  {t('users.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingPassword}
+                >
+                  {savingPassword ? t('users.saving') : t('users.changePassword')}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

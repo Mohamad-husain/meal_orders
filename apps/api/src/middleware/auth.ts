@@ -9,6 +9,7 @@ interface TokenPayload {
   id: string;
   email: string;
   role?: 'admin' | 'customer';
+  tokenVersion?: number;
 }
 
 function extractBearerToken(req: AuthRequest): string | undefined {
@@ -95,7 +96,7 @@ export async function requireCustomer(req: AuthRequest, res: Response, next: Nex
     }
 
     const customer = await Customer.findById(decoded.id)
-      .select('_id email username phone isActive')
+      .select('_id email username phone isActive tokenVersion')
       .lean();
 
     if (!customer) {
@@ -103,6 +104,15 @@ export async function requireCustomer(req: AuthRequest, res: Response, next: Nex
         success: false,
         code: 'UNAUTHORIZED',
         message: 'Invalid or expired customer session'
+      });
+      return;
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== (customer.tokenVersion ?? 0)) {
+      res.status(401).json({
+        success: false,
+        code: 'SESSION_INVALIDATED',
+        message: 'Your session is no longer valid. Please sign in again.'
       });
       return;
     }
@@ -160,7 +170,7 @@ export async function optionalCustomer(req: AuthRequest, res: Response, next: Ne
     }
 
     const customer = await Customer.findById(decoded.id)
-      .select('_id email username phone isActive')
+      .select('_id email username phone isActive tokenVersion')
       .lean();
 
     if (!customer) {
@@ -168,6 +178,15 @@ export async function optionalCustomer(req: AuthRequest, res: Response, next: Ne
         success: false,
         code: 'UNAUTHORIZED',
         message: 'Invalid or expired customer session'
+      });
+      return;
+    }
+
+    if ((decoded.tokenVersion ?? 0) !== (customer.tokenVersion ?? 0)) {
+      res.status(401).json({
+        success: false,
+        code: 'SESSION_INVALIDATED',
+        message: 'Your session is no longer valid. Please sign in again.'
       });
       return;
     }

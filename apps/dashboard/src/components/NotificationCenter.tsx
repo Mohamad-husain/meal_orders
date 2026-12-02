@@ -462,7 +462,7 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({ classNam
                         )}
                         {notif.total && (
                           <span className="notif-order-total">
-                            {formatCurrency(notif.total)}
+                            {formatCurrency(notif.total, notif.currency)}
                           </span>
                         )}
                       </div>

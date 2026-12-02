@@ -1,7 +1,11 @@
 import { Request, Response } from 'express';
 import { Order } from '../models/Order.js';
 import { calculateDateRange, getDateStringInTimezone } from '../utils/dateRange.js';
-import { toMajorUnits } from '../utils/currency.js';
+import {
+  LEGACY_DEFAULT_CURRENCY,
+  resolveCurrencyCode,
+  toMajorUnits
+} from '../utils/currency.js';
 import { ENV } from '../config/env.js';
 import { logSafeError } from '../utils/safeLogger.js';
 
@@ -73,11 +77,8 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
 
     const completedOrders = statusMap.COMPLETED;
     const cancelledOrders = statusMap.CANCELLED;
-    const avgCompletedOrderValueInCents = completedOrders > 0
-      ? Math.round(completedOrdersValueInCents / completedOrders)
-      : 0;
 
-    // Aggregate completed orders by currency (supporting historical ILS and new EGP)
+    // Aggregate completed orders by currency (supporting historical ILS/EGP and new KWD)
     const currencyTotalsAgg = await Order.aggregate([
       {
         $match: {
@@ -87,7 +88,7 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
       },
       {
         $group: {
-          _id: { $ifNull: ['$currency', ENV.CURRENCY] },
+          _id: { $ifNull: ['$currency', LEGACY_DEFAULT_CURRENCY] },
           totalValueInCents: { $sum: '$totalInCents' },
           count: { $sum: 1 }
         }
@@ -96,13 +97,33 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
 
     const totalsByCurrency: Record<string, { total: number; totalInCents: number; count: number }> = {};
     for (const item of currencyTotalsAgg) {
-      const cur = item._id || ENV.CURRENCY;
-      totalsByCurrency[cur] = {
-        total: toMajorUnits(item.totalValueInCents || 0),
-        totalInCents: item.totalValueInCents || 0,
-        count: item.count || 0
-      };
+      const cur = resolveCurrencyCode(item._id, LEGACY_DEFAULT_CURRENCY);
+      const valInMinor = item.totalValueInCents || 0;
+      if (!totalsByCurrency[cur]) {
+        totalsByCurrency[cur] = {
+          total: 0,
+          totalInCents: 0,
+          count: 0
+        };
+      }
+      totalsByCurrency[cur].totalInCents += valInMinor;
+      totalsByCurrency[cur].count += item.count || 0;
+      totalsByCurrency[cur].total = toMajorUnits(totalsByCurrency[cur].totalInCents, cur);
     }
+
+    const currencyKeys = Object.keys(totalsByCurrency);
+    const primaryCompletedCurrency = totalsByCurrency[ENV.CURRENCY]
+      ? ENV.CURRENCY
+      : currencyKeys.length === 1
+      ? currencyKeys[0]
+      : ENV.CURRENCY;
+
+    const primaryStats = totalsByCurrency[primaryCompletedCurrency];
+    completedOrdersValueInCents = primaryStats ? primaryStats.totalInCents : 0;
+    const primaryCompletedCount = primaryStats ? primaryStats.count : 0;
+    const avgCompletedOrderValueInCents = primaryCompletedCount > 0
+      ? Math.round(completedOrdersValueInCents / primaryCompletedCount)
+      : 0;
 
     const statusBreakdown = [
       { status: 'NEW', count: statusMap.NEW, percentage: totalOrdersInPeriod > 0 ? Math.round((statusMap.NEW / totalOrdersInPeriod) * 100) : 0 },
@@ -113,10 +134,10 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
     ];
 
     // 3. Order volume time series (zero-filled)
-    // Fetch orders in period with createdAt and status
+    // Fetch orders in period with createdAt, status, totalInCents, currency
     const periodOrders = await Order.find(
       periodFilter,
-      { createdAt: 1, status: 1, totalInCents: 1 }
+      { createdAt: 1, status: 1, totalInCents: 1, currency: 1 }
     ).lean();
 
     let volumeBuckets: Array<{
@@ -148,7 +169,10 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
           hourlyData[hour].count += 1;
           if (ord.status === 'COMPLETED') {
             hourlyData[hour].completedCount += 1;
-            hourlyData[hour].completedValueInCents += (ord.totalInCents || 0);
+            const ordCurrency = resolveCurrencyCode(ord.currency, LEGACY_DEFAULT_CURRENCY);
+            if (ordCurrency === primaryCompletedCurrency) {
+              hourlyData[hour].completedValueInCents += (ord.totalInCents || 0);
+            }
           }
         }
       }
@@ -160,12 +184,11 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
           label: hourStr,
           count: hourlyData[h].count,
           completedCount: hourlyData[h].completedCount,
-          completedValue: toMajorUnits(hourlyData[h].completedValueInCents)
+          completedValue: toMajorUnits(hourlyData[h].completedValueInCents, primaryCompletedCurrency)
         };
       });
     } else {
       // Multi-day buckets: daily
-      // Generate all days in the range
       const dayMap: Record<string, { count: number; completedCount: number; completedValueInCents: number }> = {};
       
       const cur = new Date(range.startDate);
@@ -174,7 +197,6 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
         if (!dayMap[dateKey]) {
           dayMap[dateKey] = { count: 0, completedCount: 0, completedValueInCents: 0 };
         }
-        // Advance by 24 hours
         cur.setTime(cur.getTime() + 24 * 60 * 60 * 1000);
       }
 
@@ -184,7 +206,10 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
           dayMap[dateKey].count += 1;
           if (ord.status === 'COMPLETED') {
             dayMap[dateKey].completedCount += 1;
-            dayMap[dateKey].completedValueInCents += (ord.totalInCents || 0);
+            const ordCurrency = resolveCurrencyCode(ord.currency, LEGACY_DEFAULT_CURRENCY);
+            if (ordCurrency === primaryCompletedCurrency) {
+              dayMap[dateKey].completedValueInCents += (ord.totalInCents || 0);
+            }
           }
         }
       }
@@ -194,25 +219,37 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
         label: dateKey,
         count: dayMap[dateKey].count,
         completedCount: dayMap[dateKey].completedCount,
-        completedValue: toMajorUnits(dayMap[dateKey].completedValueInCents)
+        completedValue: toMajorUnits(dayMap[dateKey].completedValueInCents, primaryCompletedCurrency)
       }));
     }
 
     // 4. Top 5 ordered meals (by quantity inside completed orders in period)
+    const topMealsMatch: Record<string, any> = {
+      ...periodFilter,
+      status: 'COMPLETED'
+    };
     const topMealsAgg = await Order.aggregate([
-      {
-        $match: {
-          ...periodFilter,
-          status: 'COMPLETED'
-        }
-      },
+      { $match: topMealsMatch },
       { $unwind: '$items' },
       {
         $group: {
           _id: '$items.mealId',
           name: { $first: '$items.name' },
           totalQuantity: { $sum: '$items.quantity' },
-          totalSalesInCents: { $sum: '$items.subtotalInCents' }
+          totalSalesInCents: {
+            $sum: {
+              $cond: [
+                {
+                  $eq: [
+                    { $ifNull: ['$currency', LEGACY_DEFAULT_CURRENCY] },
+                    primaryCompletedCurrency
+                  ]
+                },
+                '$items.subtotalInCents',
+                0
+              ]
+            }
+          }
         }
       },
       { $sort: { totalQuantity: -1 } },
@@ -223,7 +260,7 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
       mealId: meal._id,
       name: meal.name,
       totalQuantity: meal.totalQuantity,
-      totalSales: toMajorUnits(meal.totalSalesInCents || 0)
+      totalSales: toMajorUnits(meal.totalSalesInCents || 0, primaryCompletedCurrency)
     }));
 
     // 5. Recent 5 orders overall
@@ -235,6 +272,7 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
     res.json({
       success: true,
       currency: ENV.CURRENCY,
+      primaryCompletedCurrency,
       range: {
         period: typeof period === 'string' ? period : 'today',
         startDate: range.startDate.toISOString(),
@@ -247,9 +285,9 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
         totalOrdersInPeriod,
         completedOrders,
         cancelledOrders,
-        completedOrdersValue: toMajorUnits(completedOrdersValueInCents),
+        completedOrdersValue: toMajorUnits(completedOrdersValueInCents, primaryCompletedCurrency),
         completedOrdersValueInCents,
-        avgCompletedOrderValue: completedOrders > 0 ? toMajorUnits(avgCompletedOrderValueInCents) : null,
+        avgCompletedOrderValue: primaryCompletedCount > 0 ? toMajorUnits(avgCompletedOrderValueInCents, primaryCompletedCurrency) : null,
         totalsByCurrency
       },
       statusBreakdown,
@@ -261,6 +299,7 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
         customer: o.customer,
         status: o.status,
         total: o.total,
+        currency: resolveCurrencyCode(o.currency, LEGACY_DEFAULT_CURRENCY),
         itemCount: o.items ? o.items.reduce((s: number, i: any) => s + i.quantity, 0) : 0,
         createdAt: o.createdAt
       }))

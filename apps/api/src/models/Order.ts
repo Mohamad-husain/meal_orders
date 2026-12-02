@@ -52,7 +52,7 @@ const orderItemSchema = new Schema<IOrderItemDoc>(
     unitPrice: {
       type: Number,
       required: true,
-      min: 0.01
+      min: 0.001
     },
     unitPriceInCents: {
       type: Number,
@@ -93,7 +93,7 @@ const orderSchema = new Schema<IOrderDoc>(
     total: {
       type: Number,
       required: true,
-      min: 0.01
+      min: 0.001
     },
     totalInCents: {
       type: Number,

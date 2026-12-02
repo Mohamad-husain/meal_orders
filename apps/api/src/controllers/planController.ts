@@ -5,8 +5,14 @@ import { Order, IOrderItemDoc } from '../models/Order.js';
 import { Meal } from '../models/Meal.js';
 import { Customer } from '../models/Customer.js';
 import { Notification } from '../models/Notification.js';
+import { ENV } from '../config/env.js';
 import { hashGuestToken } from '../utils/guestToken.js';
-import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
+import {
+  LEGACY_DEFAULT_CURRENCY,
+  resolveCurrencyCode,
+  toMajorUnits,
+  toMinorUnits
+} from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber, generatePlanNumber } from '../utils/idempotency.js';
 import { isValidDateString, isDateInPast, getDaysDiff } from '../utils/dateUtils.js';
 import { logSafeError } from '../utils/safeLogger.js';
@@ -254,7 +260,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
     new Set(days.flatMap((d: any) => d.items.map((i: any) => String(i.mealId))))
   );
 
-  const meals = await Meal.find({ _id: { $in: allMealIds } });
+  const meals = await Meal.find({ _id: { $in: allMealIds } }).lean();
   const mealMap = new Map<string, any>(meals.map((m) => [m._id.toString(), m]));
 
   for (const day of days) {
@@ -283,19 +289,35 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
         return;
       }
 
-      const dbPriceInCents = meal.priceInCents ?? toMinorUnits(meal.price);
-      const reviewedPriceInCents = toMinorUnits(parseFloat(item.reviewedPrice));
+      const mealCurrency = resolveCurrencyCode(meal.currency, LEGACY_DEFAULT_CURRENCY);
+      if (mealCurrency !== ENV.CURRENCY) {
+        res.status(400).json({
+          success: false,
+          code: 'MEAL_CURRENCY_MISMATCH',
+          message: `Meal "${meal.name?.en || meal.name?.ar}" still uses ${mealCurrency} pricing and cannot be ordered in ${ENV.CURRENCY} until updated`,
+          pickupDate: day.pickupDate,
+          mealId: item.mealId,
+          mealName: meal.name,
+          mealCurrency,
+          requiredCurrency: ENV.CURRENCY
+        });
+        return;
+      }
+
+      const dbPriceInCents = toMinorUnits(meal.price, ENV.CURRENCY);
+      const reviewedPriceInCents = toMinorUnits(parseFloat(item.reviewedPrice), ENV.CURRENCY);
 
       if (dbPriceInCents !== reviewedPriceInCents) {
         res.status(400).json({
           success: false,
           code: 'PRICE_MISMATCH',
-          message: `Price for "${meal.name?.en || meal.name?.ar}" on ${day.pickupDate} has changed from ${item.reviewedPrice} to ${toMajorUnits(dbPriceInCents)} EGP`,
+          message: `Price for "${meal.name?.en || meal.name?.ar}" on ${day.pickupDate} has changed from ${item.reviewedPrice} to ${toMajorUnits(dbPriceInCents, ENV.CURRENCY)} ${ENV.CURRENCY}`,
           pickupDate: day.pickupDate,
           mealId: item.mealId,
           mealName: meal.name,
-          currentPrice: toMajorUnits(dbPriceInCents),
-          reviewedPrice: item.reviewedPrice
+          currentPrice: toMajorUnits(dbPriceInCents, ENV.CURRENCY),
+          reviewedPrice: item.reviewedPrice,
+          currency: ENV.CURRENCY
         });
         return;
       }
@@ -323,7 +345,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
 
     for (const item of day.items) {
       const meal = mealMap.get(String(item.mealId))!;
-      const unitPriceInCents = meal.priceInCents ?? toMinorUnits(meal.price);
+      const unitPriceInCents = toMinorUnits(meal.price, ENV.CURRENCY);
       const quantity = parseInt(item.quantity, 10);
       const subtotalInCents = unitPriceInCents * quantity;
 
@@ -336,7 +358,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
           en: meal.name?.en || '',
           ar: meal.name?.ar || ''
         },
-        unitPrice: toMajorUnits(unitPriceInCents),
+        unitPrice: toMajorUnits(unitPriceInCents, ENV.CURRENCY),
         unitPriceInCents,
         quantity,
         subtotalInCents
@@ -349,7 +371,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
       pickupDate: day.pickupDate,
       orderNumber: generateOrderNumber(),
       items: orderItems,
-      dayTotal: toMajorUnits(dayTotalInCents),
+      dayTotal: toMajorUnits(dayTotalInCents, ENV.CURRENCY),
       dayTotalInCents,
       itemCount: dayItemCount,
       notes: (day.notes || '').trim()
@@ -377,7 +399,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
         items: prep.items,
         total: prep.dayTotal,
         totalInCents: prep.dayTotalInCents,
-        currency: 'EGP',
+        currency: ENV.CURRENCY,
         notes: prep.notes || '',
         status: 'NEW',
         customerId,
@@ -411,9 +433,9 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
       startDate,
       endDate,
       days: planDaysSummary,
-      total: toMajorUnits(planTotalInCents),
+      total: toMajorUnits(planTotalInCents, ENV.CURRENCY),
       totalInCents: planTotalInCents,
-      currency: 'EGP',
+      currency: ENV.CURRENCY,
       status: 'ACTIVE',
       idempotencyKey: idempotencyKey || undefined,
       idempotencyHash: idempotencyKey ? payloadHash : undefined
@@ -432,7 +454,7 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
           daysCount: plan.days.length,
           targetStatus: 'NEW',
           total: plan.total,
-          currency: 'EGP',
+          currency: ENV.CURRENCY,
           eventTime: new Date(),
           recipientType: 'ADMIN',
           recipientHash: 'ADMIN',
@@ -593,7 +615,10 @@ export async function getAdminPlans(req: Request, res: Response): Promise<void> 
 
     res.json({
       success: true,
-      plans,
+      plans: plans.map((p) => ({
+        ...p,
+        currency: resolveCurrencyCode(p.currency, LEGACY_DEFAULT_CURRENCY)
+      })),
       total,
       page,
       totalPages
@@ -622,8 +647,14 @@ export async function getAdminPlanById(req: Request, res: Response): Promise<voi
 
     res.json({
       success: true,
-      plan,
-      orders
+      plan: {
+        ...plan,
+        currency: resolveCurrencyCode(plan.currency, LEGACY_DEFAULT_CURRENCY)
+      },
+      orders: orders.map((o) => ({
+        ...o,
+        currency: resolveCurrencyCode(o.currency, LEGACY_DEFAULT_CURRENCY)
+      }))
     });
   } catch (error: any) {
     res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });

@@ -6,6 +6,7 @@ export interface ICustomerDoc extends Document {
   username: string;
   phone: string;
   passwordHash: string;
+  tokenVersion: number;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -40,6 +41,10 @@ const customerSchema = new Schema<ICustomerDoc>(
       required: true,
       select: false
     },
+    tokenVersion: {
+      type: Number,
+      default: 0
+    },
     isActive: {
       type: Boolean,
       default: true,
@@ -51,6 +56,7 @@ const customerSchema = new Schema<ICustomerDoc>(
     toJSON: {
       transform(_doc, ret: Record<string, any>) {
         delete ret.passwordHash;
+        delete ret.tokenVersion;
         delete ret.__v;
         return ret;
       }
@@ -58,6 +64,7 @@ const customerSchema = new Schema<ICustomerDoc>(
     toObject: {
       transform(_doc, ret: Record<string, any>) {
         delete ret.passwordHash;
+        delete ret.tokenVersion;
         delete ret.__v;
         return ret;
       }

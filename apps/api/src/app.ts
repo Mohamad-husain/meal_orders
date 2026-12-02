@@ -141,6 +141,8 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, orderController.updateOr
 // Admin Users Management (Protected)
 app.get('/api/admin/users', requireAdmin, asyncHandler(adminUsersController.getAdminUsers));
 app.get('/api/admin/users/:id', requireAdmin, asyncHandler(adminUsersController.getAdminUserById));
+app.patch('/api/admin/users/:id', requireAdmin, asyncHandler(adminUsersController.updateAdminUser));
+app.patch('/api/admin/users/:id/password', requireAdmin, asyncHandler(adminUsersController.updateAdminUserPassword));
 app.patch('/api/admin/users/:id/status', requireAdmin, asyncHandler(adminUsersController.updateAdminUserStatus));
 
 // Admin Weekly Plans (Protected)

@@ -57,12 +57,14 @@ interface RecentOrder {
   customer: { name: string; phone: string };
   status: string;
   total: number;
+  currency?: string;
   itemCount: number;
   createdAt: string;
 }
 
 interface AnalyticsData {
   currency: string;
+  primaryCompletedCurrency?: string;
   range: {
     period: string;
     startDate: string;
@@ -78,7 +80,7 @@ interface AnalyticsData {
 }
 
 export const OverviewPage: React.FC = () => {
-  const { t, locale } = useLanguage();
+  const { t, locale, formatCurrency: formatCurrencyWithCode } = useLanguage();
   const isRtl = locale === 'ar';
 
   const [period, setPeriod] = useState<'today' | 'last7days' | 'last30days' | 'custom'>('today');
@@ -124,9 +126,11 @@ export const OverviewPage: React.FC = () => {
     }
   };
 
-  const formatCurrency = (val: number | null | undefined) => {
+  const activeAnalyticsCurrency = data?.primaryCompletedCurrency || data?.currency || 'KWD';
+
+  const formatMetricCurrency = (val: number | null | undefined, curr: string = activeAnalyticsCurrency) => {
     if (val === null || val === undefined) return '—';
-    return `${val.toFixed(2)} ${t('common.currency')}`;
+    return formatCurrencyWithCode(val, curr);
   };
 
   const formatTime = (isoString: string) => {
@@ -317,17 +321,17 @@ export const OverviewPage: React.FC = () => {
               </div>
             </div>
             <div className="stat-value-large">
-              {formatCurrency(data.metrics.completedOrdersValue)}
+              {formatMetricCurrency(data.metrics.completedOrdersValue)}
             </div>
             <div className="stat-card-footer">
               <span className="stat-sub">
-                {t('overview.avgCompletedOrderValue')}: {formatCurrency(data.metrics.avgCompletedOrderValue)}
+                {t('overview.avgCompletedOrderValue')}: {formatMetricCurrency(data.metrics.avgCompletedOrderValue)}
               </span>
               {data.metrics.totalsByCurrency && Object.keys(data.metrics.totalsByCurrency).length > 1 && (
                 <div className="currency-breakdown-sub" style={{ marginTop: '4px', fontSize: '0.75rem', opacity: 0.85 }}>
                   {Object.entries(data.metrics.totalsByCurrency).map(([curr, val]) => (
                     <span key={curr} style={{ marginInlineEnd: '8px' }}>
-                      {curr}: {val.total.toFixed(2)} ({val.count})
+                      {formatCurrencyWithCode(val.total, curr)} ({val.count})
                     </span>
                   ))}
                 </div>
@@ -512,7 +516,7 @@ export const OverviewPage: React.FC = () => {
                   </div>
                   <div className="tooltip-row">
                     <span>{t('overview.completedOrdersValue')}:</span>
-                    <strong>{formatCurrency(hoveredBucket.completedValue)}</strong>
+                    <strong>{formatMetricCurrency(hoveredBucket.completedValue)}</strong>
                   </div>
                 </div>
               )}
@@ -625,7 +629,7 @@ export const OverviewPage: React.FC = () => {
                         </td>
                         <td style={{ textAlign: isRtl ? 'left' : 'right' }}>
                           <span className="sales-value-cell">
-                            {formatCurrency(meal.totalSales)}
+                            {formatMetricCurrency(meal.totalSales)}
                           </span>
                         </td>
                       </tr>
@@ -675,7 +679,7 @@ export const OverviewPage: React.FC = () => {
                       </div>
                     </div>
                     <div className="recent-order-price">
-                      <span className="order-total">{formatCurrency(order.total)}</span>
+                      <span className="order-total">{formatCurrencyWithCode(order.total, order.currency || 'EGP')}</span>
                       <span className="order-items-count">
                         {order.itemCount} {t('orders.items')}
                       </span>

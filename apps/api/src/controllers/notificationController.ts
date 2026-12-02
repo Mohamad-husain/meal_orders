@@ -6,6 +6,7 @@ import { hashGuestToken } from '../utils/guestToken.js';
 import { logSafeError } from '../utils/safeLogger.js';
 import { AuthRequest } from '../types/index.js';
 import { toCustomerOrderDTO } from '../utils/customerDto.js';
+import { LEGACY_DEFAULT_CURRENCY, resolveCurrencyCode } from '../utils/currency.js';
 
 // ============================================================================
 // ADMIN NOTIFICATIONS
@@ -66,7 +67,7 @@ export async function getAdminNotifications(req: Request, res: Response): Promis
         pickupDate: (n as any).pickupDate,
         targetStatus: n.targetStatus,
         total: n.total,
-        currency: n.currency,
+        currency: resolveCurrencyCode(n.currency, LEGACY_DEFAULT_CURRENCY),
         eventTime: n.eventTime,
         isRead: !!readRecord,
         readAt: readRecord?.readAt || null,

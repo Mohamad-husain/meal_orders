@@ -10,7 +10,7 @@ interface LanguageContextType {
   setLocale: (locale: Locale) => void;
   toggleLocale: () => void;
   t: (path: string, fallback?: string) => string;
-  formatCurrency: (amount: number) => string;
+  formatCurrency: (amount: number, currency?: string) => string;
   formatDateTime: (dateString: string | Date) => string;
   getLocalizedText: (obj?: { en?: string; ar?: string }) => string;
 }
@@ -63,9 +63,17 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return typeof current === 'string' ? current : (fallback || path);
   };
 
-  const formatCurrency = (amount: number): string => {
+  const formatCurrency = (amount: number, currency: string = 'KWD'): string => {
     const safe = typeof amount === 'number' && !isNaN(amount) ? amount : 0;
-    return `${safe.toFixed(2)} ${locale === 'ar' ? 'ج.م' : 'EGP'}`;
+    const code = (currency || 'KWD').trim().toUpperCase();
+    if (code === 'KWD') {
+      const rounded = Math.round(Number((safe * 1000).toFixed(6))) / 1000;
+      return `${rounded.toFixed(3)} KD`;
+    }
+    if (code === 'EGP') {
+      return `${safe.toFixed(2)} ${locale === 'ar' ? 'ج.م' : 'EGP'}`;
+    }
+    return `${safe.toFixed(2)} ${code}`;
   };
 
   const formatDateTime = (dateString: string | Date): string => {

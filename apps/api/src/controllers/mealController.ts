@@ -2,7 +2,12 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import { Meal } from '../models/Meal.js';
 import { ENV } from '../config/env.js';
-import { toMinorUnits } from '../utils/currency.js';
+import {
+  LEGACY_DEFAULT_CURRENCY,
+  resolveCurrencyCode,
+  toMajorUnits,
+  toMinorUnits
+} from '../utils/currency.js';
 
 export function formatImageUrl(imagePath: string, req?: Request): string {
   if (!imagePath) return '';
@@ -21,16 +26,17 @@ export function formatImageUrl(imagePath: string, req?: Request): string {
 }
 
 export async function getPublicMeals(req: Request, res: Response): Promise<void> {
-  const meals = await Meal.find({ isAvailable: true }).sort({ createdAt: -1 });
-  const formatted = meals.map(m => {
-    const doc = m.toObject();
-    return {
-      ...doc,
-      imageUrl: formatImageUrl(doc.image, req)
-    };
-  });
+  const meals = await Meal.find({ isAvailable: true, currency: ENV.CURRENCY })
+    .sort({ createdAt: -1 })
+    .lean();
+  const formatted = meals.map((doc) => ({
+    ...doc,
+    currency: resolveCurrencyCode(doc.currency, ENV.CURRENCY),
+    imageUrl: formatImageUrl(doc.image, req)
+  }));
   res.json({
     success: true,
+    currency: ENV.CURRENCY,
     meals: formatted
   });
 }
@@ -46,8 +52,8 @@ export async function getPublicMealById(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const meal = await Meal.findOne({ _id: id, isAvailable: true });
-  if (!meal) {
+  const doc = await Meal.findOne({ _id: id, isAvailable: true, currency: ENV.CURRENCY }).lean();
+  if (!doc) {
     res.status(404).json({
       success: false,
       code: 'MEAL_NOT_FOUND',
@@ -56,27 +62,31 @@ export async function getPublicMealById(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const doc = meal.toObject();
   res.json({
     success: true,
     meal: {
       ...doc,
+      currency: resolveCurrencyCode(doc.currency, ENV.CURRENCY),
       imageUrl: formatImageUrl(doc.image, req)
     }
   });
 }
 
 export async function getAdminMeals(req: Request, res: Response): Promise<void> {
-  const meals = await Meal.find().sort({ createdAt: -1 });
-  const formatted = meals.map(m => {
-    const doc = m.toObject();
+  const meals = await Meal.find().sort({ createdAt: -1 }).lean();
+  const formatted = meals.map((doc) => {
+    const mealCurrency = resolveCurrencyCode(doc.currency, LEGACY_DEFAULT_CURRENCY);
     return {
       ...doc,
+      currency: mealCurrency,
+      needsCurrencyUpdate: mealCurrency !== ENV.CURRENCY,
+      targetCurrency: ENV.CURRENCY,
       imageUrl: formatImageUrl(doc.image, req)
     };
   });
   res.json({
     success: true,
+    currency: ENV.CURRENCY,
     meals: formatted
   });
 }
@@ -98,15 +108,18 @@ export async function createAdminMeal(req: Request, res: Response): Promise<void
     return;
   }
 
-  const numPrice = parseFloat(price);
-  if (isNaN(numPrice) || numPrice <= 0) {
+  const numPrice = Number(price);
+  const priceInCents = Number.isFinite(numPrice) ? toMinorUnits(numPrice, ENV.CURRENCY) : 0;
+  if (!Number.isFinite(numPrice) || numPrice <= 0 || priceInCents < 1) {
     res.status(400).json({
       success: false,
       code: 'VALIDATION_ERROR',
-      message: 'Price must be a positive number'
+      message: 'Price must be a valid positive amount'
     });
     return;
   }
+
+  const normalizedPrice = toMajorUnits(priceInCents, ENV.CURRENCY);
 
   let imagePath = '';
   if (req.file) {
@@ -124,8 +137,6 @@ export async function createAdminMeal(req: Request, res: Response): Promise<void
     return;
   }
 
-  const priceInCents = toMinorUnits(numPrice);
-
   const meal = new Meal({
     name: {
       en: nameEn.trim(),
@@ -136,8 +147,9 @@ export async function createAdminMeal(req: Request, res: Response): Promise<void
       ar: descAr ? descAr.trim() : ''
     },
     image: imagePath,
-    price: numPrice,
+    price: normalizedPrice,
     priceInCents,
+    currency: ENV.CURRENCY,
     isAvailable: isAvailable !== undefined ? (isAvailable === 'true' || isAvailable === true) : true
   });
 
@@ -148,6 +160,9 @@ export async function createAdminMeal(req: Request, res: Response): Promise<void
     success: true,
     meal: {
       ...doc,
+      currency: ENV.CURRENCY,
+      needsCurrencyUpdate: false,
+      targetCurrency: ENV.CURRENCY,
       imageUrl: formatImageUrl(doc.image, req)
     }
   });
@@ -164,8 +179,9 @@ export async function updateAdminMeal(req: Request, res: Response): Promise<void
     return;
   }
 
-  const meal = await Meal.findById(id);
-  if (!meal) {
+  const rawMeal = await Meal.findById(id).lean();
+  const meal = rawMeal ? await Meal.findById(id) : null;
+  if (!meal || !rawMeal) {
     res.status(404).json({
       success: false,
       code: 'MEAL_NOT_FOUND',
@@ -173,6 +189,9 @@ export async function updateAdminMeal(req: Request, res: Response): Promise<void
     });
     return;
   }
+
+  const existingCurrency = resolveCurrencyCode(rawMeal.currency, LEGACY_DEFAULT_CURRENCY);
+  meal.currency = existingCurrency;
 
   const nameEn = req.body.nameEn ?? req.body['name[en]'] ?? req.body.name?.en;
   const nameAr = req.body.nameAr ?? req.body['name[ar]'] ?? req.body.name?.ar;
@@ -208,18 +227,20 @@ export async function updateAdminMeal(req: Request, res: Response): Promise<void
     meal.description.ar = descAr.trim();
   }
 
-  if (price !== undefined) {
-    const numPrice = parseFloat(price);
-    if (isNaN(numPrice) || numPrice <= 0) {
+  if (price !== undefined && price !== '') {
+    const numPrice = Number(price);
+    const priceInCents = Number.isFinite(numPrice) ? toMinorUnits(numPrice, ENV.CURRENCY) : 0;
+    if (!Number.isFinite(numPrice) || numPrice <= 0 || priceInCents < 1) {
       res.status(400).json({
         success: false,
         code: 'VALIDATION_ERROR',
-        message: 'Price must be a positive number'
+        message: 'Price must be a valid positive amount'
       });
       return;
     }
-    meal.price = numPrice;
-    meal.priceInCents = toMinorUnits(numPrice);
+    meal.currency = ENV.CURRENCY;
+    meal.priceInCents = priceInCents;
+    meal.price = toMajorUnits(priceInCents, ENV.CURRENCY);
   }
 
   if (isAvailable !== undefined) {
@@ -235,10 +256,14 @@ export async function updateAdminMeal(req: Request, res: Response): Promise<void
   await meal.save();
 
   const doc = meal.toObject();
+  const finalCurrency = resolveCurrencyCode(doc.currency, LEGACY_DEFAULT_CURRENCY);
   res.json({
     success: true,
     meal: {
       ...doc,
+      currency: finalCurrency,
+      needsCurrencyUpdate: finalCurrency !== ENV.CURRENCY,
+      targetCurrency: ENV.CURRENCY,
       imageUrl: formatImageUrl(doc.image, req)
     }
   });

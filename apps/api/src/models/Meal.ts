@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema } from 'mongoose';
-import { toMinorUnits } from '../utils/currency.js';
+import { ENV } from '../config/env.js';
+import { resolveCurrencyCode, toMajorUnits, toMinorUnits } from '../utils/currency.js';
 
 export interface IMealDoc extends Document {
   name: {
@@ -37,7 +38,7 @@ const mealSchema = new Schema<IMealDoc>(
     price: {
       type: Number,
       required: true,
-      min: 0.01
+      min: 0.001
     },
     priceInCents: {
       type: Number,
@@ -46,7 +47,7 @@ const mealSchema = new Schema<IMealDoc>(
     },
     currency: {
       type: String,
-      default: 'EGP'
+      default: () => ENV.CURRENCY
     },
     isAvailable: {
       type: Boolean,
@@ -61,7 +62,10 @@ const mealSchema = new Schema<IMealDoc>(
 
 mealSchema.pre('validate', function (next) {
   if (this.price !== undefined) {
-    this.priceInCents = toMinorUnits(this.price);
+    const curr = resolveCurrencyCode(this.currency, ENV.CURRENCY);
+    this.currency = curr;
+    this.priceInCents = toMinorUnits(this.price, curr);
+    this.price = toMajorUnits(this.priceInCents, curr);
   }
   next();
 });

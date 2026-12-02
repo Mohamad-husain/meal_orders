@@ -73,8 +73,8 @@ beforeEach(async () => {
     name: { en: 'Koshary', ar: 'كشري مصري' },
     description: { en: 'Authentic Egyptian Koshary', ar: 'كشري مصري أصيل' },
     price: 45.0,
-    priceInCents: 4500,
-    currency: 'EGP',
+    priceInCents: 45000,
+    currency: 'KWD',
     isAvailable: true,
     image: 'uploads/demo-koshary.jpg'
   });
@@ -84,8 +84,8 @@ beforeEach(async () => {
     name: { en: 'Hawawshi', ar: 'حواوشي' },
     description: { en: 'Crispy spiced beef', ar: 'حواوشي مقرمش' },
     price: 60.0,
-    priceInCents: 6000,
-    currency: 'EGP',
+    priceInCents: 60000,
+    currency: 'KWD',
     isAvailable: true,
     image: 'uploads/demo-hawawshi.jpg'
   });
@@ -132,8 +132,8 @@ describe('Weekly Order Plans API', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.plan).toBeDefined();
     expect(res.body.plan.planNumber).toMatch(/^PLN-/);
-    expect(res.body.plan.currency).toBe('EGP');
-    // Day 1: 2 * 45 = 90. Day 2: 1 * 60 = 60. Day 3: 45 + 60 = 105. Total = 255 EGP
+    expect(res.body.plan.currency).toBe('KWD');
+    // Day 1: 2 * 45 = 90. Day 2: 1 * 60 = 60. Day 3: 45 + 60 = 105. Total = 255 KWD
     expect(res.body.plan.total).toBe(255);
     expect(res.body.plan.days.length).toBe(3);
 
@@ -142,7 +142,7 @@ describe('Weekly Order Plans API', () => {
     expect(res.body.plan.status).toBeUndefined();
     for (const order of res.body.orders) {
       expect(order.isScheduled).toBe(true);
-      expect(order.currency).toBe('EGP');
+      expect(order.currency).toBe('KWD');
       expect(order.status).toBeUndefined();
       expect(order.planNumber).toBe(res.body.plan.planNumber);
       expect(order.planId).toBe(res.body.plan._id);

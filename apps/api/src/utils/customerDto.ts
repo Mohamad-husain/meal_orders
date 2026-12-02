@@ -1,6 +1,7 @@
 import { ICustomerDoc } from '../models/Customer.js';
 import { IOrderDoc } from '../models/Order.js';
 import { IWeeklyPlanDoc } from '../models/WeeklyPlan.js';
+import { resolveCurrencyCode } from './currency.js';
 
 export interface CustomerDTO {
   _id: string;
@@ -41,7 +42,7 @@ export function toCustomerOrderDTO(order: IOrderDoc | Record<string, any>) {
     },
     items: Array.isArray(order.items) ? order.items : [],
     total: order.total,
-    currency: order.currency,
+    currency: resolveCurrencyCode(order.currency),
     notes: order.notes || '',
     isScheduled: Boolean(order.isScheduled),
     pickupDate: order.pickupDate,
@@ -79,7 +80,7 @@ export function toCustomerPlanDTO(plan: IWeeklyPlanDoc | Record<string, any>) {
       : [],
     total: plan.total,
     totalInCents: plan.totalInCents,
-    currency: plan.currency,
+    currency: resolveCurrencyCode(plan.currency),
     customerId: plan.customerId ? String(plan.customerId) : undefined,
     createdAt: plan.createdAt,
     updatedAt: plan.updatedAt

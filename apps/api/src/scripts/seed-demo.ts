@@ -100,7 +100,7 @@ const DEMO_MEALS = [
       en: 'Juicy 200g Angus beef patty with cheddar cheese, crisp lettuce, tomato, and special sauce.',
       ar: 'شريحة لحم أنغوس بقري بوزن 200 غرام مع جبنة الشيدر، الخس الطازج، الطماطم والصلصة الخاصة.'
     },
-    price: 45.0,
+    price: 1.75,
     color: [180, 80, 50],
     filename: 'angus-burger.png'
   },
@@ -113,7 +113,7 @@ const DEMO_MEALS = [
       en: 'Golden fried chicken tenders served with seasoned honey mustard and garlic dip.',
       ar: 'قطع دجاج مقرمشة ذهبية تقدم مع صلصة الخردل بالعسل وصوص الثوم.'
     },
-    price: 38.0,
+    price: 1.5,
     color: [220, 160, 40],
     filename: 'crispy-chicken.png'
   },
@@ -126,7 +126,7 @@ const DEMO_MEALS = [
       en: 'Stone-baked sourdough crust with San Marzano tomatoes, fresh mozzarella, and aromatic basil.',
       ar: 'عجينة مخبوزة على الحجر مع طماطم سان مارزانو، جبنة موزاريلا طازجة وريحان عطري.'
     },
-    price: 52.0,
+    price: 2.25,
     color: [200, 60, 40],
     filename: 'margherita-pizza.png'
   },
@@ -139,7 +139,7 @@ const DEMO_MEALS = [
       en: 'Toasted Saj wrap sliced with garlic whip, pickles, and crispy spiced fries on the side.',
       ar: 'شاورما في خبز الصاج المحمص مقطعة مع صوص الثومية والمخلل وبطاطس مبهرة جانبية.'
     },
-    price: 42.0,
+    price: 1.25,
     color: [190, 130, 70],
     filename: 'shawarma-arabi.png'
   },
@@ -152,7 +152,7 @@ const DEMO_MEALS = [
       en: 'Fresh cucumbers, Kalamata olives, diced feta cheese, and extra virgin olive oil.',
       ar: 'خيار طازج، زيتون كالاماتا، مكعبات جبنة الفيتا، وزيت زيتون بكر ممتاز.'
     },
-    price: 30.0,
+    price: 1.1,
     color: [60, 160, 80],
     filename: 'greek-salad.png'
   },
@@ -165,7 +165,7 @@ const DEMO_MEALS = [
       en: 'Crispy skin-on french fries seasoned with house paprika salt blend.',
       ar: 'بطاطس مقلية مقرمشة ومتبلة بخلطة البابريكا الخاصة.'
     },
-    price: 16.0,
+    price: 0.65,
     color: [240, 200, 60],
     filename: 'seasoned-fries.png'
   }
@@ -186,7 +186,7 @@ async function seedDemoMeals() {
       fs.writeFileSync(filePath, pngBuffer);
 
       const imageRelPath = `/uploads/${item.filename}`;
-      const priceInCents = toMinorUnits(item.price);
+      const priceInCents = toMinorUnits(item.price, ENV.CURRENCY);
 
       const existing = await Meal.findOne({ 'name.en': item.name.en });
       if (existing) {
@@ -194,7 +194,7 @@ async function seedDemoMeals() {
         existing.description = item.description;
         existing.price = item.price;
         existing.priceInCents = priceInCents;
-        existing.currency = 'EGP';
+        existing.currency = ENV.CURRENCY;
         existing.image = imageRelPath;
         existing.isAvailable = true;
         await existing.save();
@@ -205,7 +205,7 @@ async function seedDemoMeals() {
           description: item.description,
           price: item.price,
           priceInCents,
-          currency: 'EGP',
+          currency: ENV.CURRENCY,
           image: imageRelPath,
           isAvailable: true
         });
