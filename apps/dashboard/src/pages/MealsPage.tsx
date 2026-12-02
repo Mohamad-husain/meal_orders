@@ -8,6 +8,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Search,
+  Trash2,
   X
 } from 'lucide-react';
 import { apiRequest, getFullImageUrl } from '../api/client.js';
@@ -46,6 +47,12 @@ export const MealsPage: React.FC = () => {
   const [imagePreview, setImagePreview] = useState<string>('');
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // Delete confirmation modal state
+  const [deletingMeal, setDeletingMeal] = useState<MealItem | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
 
   const { t, formatCurrency, getLocalizedText } = useLanguage();
 
@@ -129,6 +136,28 @@ export const MealsPage: React.FC = () => {
       }
     } catch (err: any) {
       alert(err.message || 'Failed to update meal availability');
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingMeal) return;
+    setDeleteError('');
+    setIsDeleting(true);
+    try {
+      const res = await apiRequest<{ success: boolean }>(
+        `/api/admin/meals/${deletingMeal._id}`,
+        { method: 'DELETE' }
+      );
+      if (res.success) {
+        setMeals((prev) => prev.filter((m) => m._id !== deletingMeal._id));
+        setDeletingMeal(null);
+        setFeedbackMessage(t('meals.deleteSuccess'));
+        setTimeout(() => setFeedbackMessage(null), 4000);
+      }
+    } catch (err: any) {
+      setDeleteError(err.message || t('common.error'));
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -236,6 +265,13 @@ export const MealsPage: React.FC = () => {
           <span>{t('meals.addMeal')}</span>
         </button>
       </div>
+
+      {feedbackMessage && (
+        <div className="alert-banner alert-success" role="status" style={{ marginBottom: '16px' }}>
+          <CheckCircle2 size={18} />
+          <span>{feedbackMessage}</span>
+        </div>
+      )}
 
       {/* Legacy currency alert banner */}
       {legacyMealsCount > 0 && (
@@ -413,6 +449,19 @@ export const MealsPage: React.FC = () => {
                       </>
                     )}
                   </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline-danger btn-sm"
+                    onClick={() => {
+                      setDeleteError('');
+                      setDeletingMeal(meal);
+                    }}
+                    title={t('meals.deleteMeal')}
+                  >
+                    <Trash2 size={15} />
+                    <span>{t('meals.deleteMeal')}</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -575,6 +624,63 @@ export const MealsPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Meal Confirmation Modal */}
+      {deletingMeal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-box">
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <div className="modal-icon warning-icon">
+                  <AlertTriangle size={22} />
+                </div>
+                <h2 className="modal-title">{t('meals.confirmDeleteTitle')}</h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-icon-btn"
+                onClick={() => {
+                  if (!isDeleting) setDeletingMeal(null);
+                }}
+                disabled={isDeleting}
+                aria-label={t('common.close')}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {deleteError && (
+              <div className="alert-banner alert-error" role="alert">
+                <AlertCircle size={18} />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <p className="modal-message">
+              {t('meals.confirmDeleteMessage').replace('{{name}}', getLocalizedText(deletingMeal.name))}
+            </p>
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setDeletingMeal(null)}
+                disabled={isDeleting}
+              >
+                {t('meals.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+              >
+                {isDeleting ? t('meals.deleting') : t('meals.confirmDeleteBtn')}
+              </button>
+            </div>
           </div>
         </div>
       )}

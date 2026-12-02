@@ -96,7 +96,13 @@
     "legacyCurrencyBanner": "{{count}} meal(s) still use legacy EGP pricing and are hidden from new KD orders until their KD price is set.",
     "legacyPriceReference": "Current legacy price: {{price}}. Enter the new Kuwaiti Dinar (KD) price below.",
     "invalidKdPrice": "Please enter a valid positive price in KD (at least 0.001)",
-    "noResults": "No meals match your search criteria"
+    "noResults": "No meals match your search criteria",
+    "deleteMeal": "Delete",
+    "deleting": "Deleting...",
+    "confirmDeleteTitle": "Delete Meal",
+    "confirmDeleteMessage": "Are you sure you want to delete \"{{name}}\"? Existing past orders will still be preserved.",
+    "confirmDeleteBtn": "Confirm Delete",
+    "deleteSuccess": "Meal deleted successfully."
   },
   "orders": {
     "title": "Customer Orders",

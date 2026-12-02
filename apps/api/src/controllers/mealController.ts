@@ -1,4 +1,6 @@
 import { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
 import mongoose from 'mongoose';
 import { Meal } from '../models/Meal.js';
 import { ENV } from '../config/env.js';
@@ -266,5 +268,43 @@ export async function updateAdminMeal(req: Request, res: Response): Promise<void
       targetCurrency: ENV.CURRENCY,
       imageUrl: formatImageUrl(doc.image, req)
     }
+  });
+}
+
+export async function deleteAdminMeal(req: Request, res: Response): Promise<void> {
+  const { id } = req.params;
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    res.status(400).json({
+      success: false,
+      code: 'INVALID_ID',
+      message: 'Invalid meal ID format'
+    });
+    return;
+  }
+
+  const deletedMeal = await Meal.findByIdAndDelete(id).lean();
+  if (!deletedMeal) {
+    res.status(404).json({
+      success: false,
+      code: 'MEAL_NOT_FOUND',
+      message: 'Meal not found'
+    });
+    return;
+  }
+
+  // Safely clean up orphaned local upload file if no remaining meal uses it
+  if (typeof deletedMeal.image === 'string' && deletedMeal.image.startsWith('/uploads/')) {
+    const filename = path.basename(deletedMeal.image);
+    const fullPath = path.join(ENV.UPLOAD_DIR, filename);
+    const otherReference = await Meal.exists({ image: deletedMeal.image });
+    if (!otherReference) {
+      fs.promises.unlink(fullPath).catch(() => {});
+    }
+  }
+
+  res.json({
+    success: true,
+    message: 'Meal deleted successfully',
+    deletedId: id
   });
 }

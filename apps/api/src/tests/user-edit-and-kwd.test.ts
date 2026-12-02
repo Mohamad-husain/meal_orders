@@ -531,4 +531,78 @@ describe('Kuwaiti Dinar (KWD / KD) Precision, Legacy EGP Protection & Historical
     expect(backfilledDoc?.currency).toBe('EGP');
     expect(backfilledDoc?.total).toBe(50);
   });
+
+  it('allows admin to delete a meal with authorization checks while preserving past order snapshots', async () => {
+    const custReg = await request(app)
+      .post('/api/customer/auth/register')
+      .set('X-Forwarded-For', nextTestIp())
+      .send({
+        email: 'deltest@example.com',
+        username: 'Delete Tester',
+        phone: '+96591234567',
+        password: 'Password123!'
+      });
+    const customerToken = custReg.body.token;
+
+    const meal = await Meal.create({
+      name: { en: 'Temp Dish', ar: 'وجبة مؤقتة' },
+      price: 1.5,
+      priceInCents: 1500,
+      currency: 'KWD',
+      image: '/uploads/temp.png',
+      isAvailable: true
+    });
+    const tempMealId = meal._id.toString();
+
+    const orderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        items: [{ mealId: tempMealId, quantity: 2, reviewedPrice: 1.5 }]
+      });
+    expect(orderRes.status).toBe(201);
+
+    // Unauthenticated and customer attempts must fail
+    const unauthDel = await request(app).delete(`/api/admin/meals/${tempMealId}`);
+    expect(unauthDel.status).toBe(401);
+
+    const custDel = await request(app)
+      .delete(`/api/admin/meals/${tempMealId}`)
+      .set('Authorization', `Bearer ${customerToken}`);
+    expect(custDel.status).toBe(403);
+
+    // Invalid ID returns 400
+    const badIdDel = await request(app)
+      .delete('/api/admin/meals/not-an-id')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(badIdDel.status).toBe(400);
+
+    // Admin deletes the meal
+    const delRes = await request(app)
+      .delete(`/api/admin/meals/${tempMealId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.success).toBe(true);
+    expect(delRes.body.deletedId).toBe(tempMealId);
+
+    // Deleting again returns 404
+    const delAgain = await request(app)
+      .delete(`/api/admin/meals/${tempMealId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(delAgain.status).toBe(404);
+
+    // Meal no longer appears in public or admin meals
+    const adminMeals = await request(app)
+      .get('/api/admin/meals')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminMeals.body.meals.find((m: any) => m._id === tempMealId)).toBeUndefined();
+
+    // Past order referencing the deleted meal remains intact
+    const pastOrder = await request(app)
+      .get(`/api/admin/orders/${orderRes.body.orderNumber}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(pastOrder.status).toBe(200);
+    expect(pastOrder.body.order.total).toBe(3);
+    expect(pastOrder.body.order.items[0].name.en).toBe('Temp Dish');
+  });
 });

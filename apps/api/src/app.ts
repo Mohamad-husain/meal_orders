@@ -131,6 +131,11 @@ app.patch(
   uploadMealImage.single('image'),
   mealController.updateAdminMeal
 );
+app.delete(
+  '/api/admin/meals/:id',
+  requireAdmin,
+  asyncHandler(mealController.deleteAdminMeal)
+);
 
 // Admin Orders (Protected) - /export must precede /:id
 app.get('/api/admin/orders/export', requireAdmin, asyncHandler(orderController.exportAdminOrders));
