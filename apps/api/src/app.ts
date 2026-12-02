@@ -15,6 +15,30 @@ import * as planController from './controllers/planController.js';
 
 export const app = express();
 
+function isLocalDevelopmentOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:') return false;
+
+    const hostname = url.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname === '127.0.0.1' || hostname === '[::1]') {
+      return true;
+    }
+
+    // Expo Go and local web previews use the computer's private LAN address.
+    const octets = hostname.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+      return false;
+    }
+
+    return octets[0] === 10
+      || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
+      || (octets[0] === 192 && octets[1] === 168);
+  } catch {
+    return false;
+  }
+}
+
 // Trust proxy for rate limiters behind reverse proxies or expo dev servers
 app.set('trust proxy', 1);
 
@@ -24,7 +48,11 @@ app.use(cors({
     // Allow requests with no origin (like mobile apps, curl, postman)
     if (!origin) return callback(null, true);
     // In development or if listed in allowed origins, allow
-    if (ENV.NODE_ENV !== 'production' || ENV.CORS_ORIGIN.includes(origin)) {
+    if (
+      ENV.NODE_ENV !== 'production'
+      || ENV.CORS_ORIGIN.includes(origin)
+      || isLocalDevelopmentOrigin(origin)
+    ) {
       return callback(null, true);
     }
     return callback(new Error('Not allowed by CORS'));
