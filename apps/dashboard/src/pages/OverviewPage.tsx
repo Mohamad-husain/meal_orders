@@ -62,9 +62,22 @@ interface RecentOrder {
   createdAt: string;
 }
 
+interface TodayMetrics {
+  timezone: string;
+  startDate: string;
+  endDate: string;
+  ordersCount: number;
+  completedOrdersCount: number;
+  revenue: number;
+  revenueInCents: number;
+  currency: string;
+  revenueByCurrency: Record<string, { total: number; totalInCents: number; count: number }>;
+}
+
 interface AnalyticsData {
   currency: string;
   primaryCompletedCurrency?: string;
+  today?: TodayMetrics;
   range: {
     period: string;
     startDate: string;
@@ -206,6 +219,111 @@ export const OverviewPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Fixed Daily Summary Cards (Always Today in APP_TIMEZONE) */}
+      {loading && !data ? (
+        <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+          <div className="stat-card highlight-card">
+            <div className="stat-card-header">
+              <span className="stat-label">{t('overview.todayRevenue')}</span>
+              <div className="stat-icon-wrapper primary-icon">
+                <Coins size={20} />
+              </div>
+            </div>
+            <div className="stat-value-large">...</div>
+            <div className="stat-card-footer">
+              <span className="stat-sub">{t('overview.loading')}</span>
+            </div>
+          </div>
+
+          <div className="stat-card">
+            <div className="stat-card-header">
+              <span className="stat-label">{t('overview.todayOrdersCount')}</span>
+              <div className="stat-icon-wrapper">
+                <ShoppingBag size={20} />
+              </div>
+            </div>
+            <div className="stat-value">...</div>
+            <div className="stat-card-footer">
+              <span className="stat-sub">{t('overview.loading')}</span>
+            </div>
+          </div>
+        </div>
+      ) : data?.today ? (
+        (() => {
+          const storeCurr = (data.today.currency || data.currency || 'KWD').toUpperCase();
+          const revenueEntries = Object.entries(data.today.revenueByCurrency || {}).sort(([a], [b]) => {
+            if (a === storeCurr) return -1;
+            if (b === storeCurr) return 1;
+            return a.localeCompare(b);
+          });
+
+          return (
+            <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
+              {/* Card 1: Today's Revenue */}
+              <div className="stat-card highlight-card">
+                <div className="stat-card-header">
+                  <span className="stat-label">{t('overview.todayRevenue')}</span>
+                  <div className="stat-icon-wrapper primary-icon">
+                    <Coins size={20} />
+                  </div>
+                </div>
+
+                {revenueEntries.length === 0 ? (
+                  <div className="stat-value-large" dir="ltr">
+                    {formatCurrencyWithCode(0, storeCurr)}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '6px' }}>
+                    <div className="stat-value-large" dir="ltr" style={{ marginBottom: 0 }}>
+                      {formatCurrencyWithCode(revenueEntries[0][1].total, revenueEntries[0][0])}
+                    </div>
+                    {revenueEntries.length > 1 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
+                        {revenueEntries.slice(1).map(([curr, val]) => (
+                          <span
+                            key={curr}
+                            dir="ltr"
+                            style={{
+                              fontSize: '0.95rem',
+                              fontWeight: 700,
+                              color: 'var(--text-main)',
+                              background: 'var(--bg-main)',
+                              border: '1px solid var(--border)',
+                              padding: '2px 8px',
+                              borderRadius: '6px'
+                            }}
+                          >
+                            {formatCurrencyWithCode(val.total, curr)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="stat-card-footer">
+                  <span className="stat-sub">{t('overview.todayRevenueSubtitle')}</span>
+                </div>
+              </div>
+
+              {/* Card 2: Today's Orders Count */}
+              <div className="stat-card">
+                <div className="stat-card-header">
+                  <span className="stat-label">{t('overview.todayOrdersCount')}</span>
+                  <div className="stat-icon-wrapper">
+                    <ShoppingBag size={20} />
+                  </div>
+                </div>
+                <div className="stat-value">{data.today.ordersCount}</div>
+                <div className="stat-card-footer">
+                  <span className="stat-sub">{t('overview.todayOrdersSubtitle')}</span>
+                </div>
+              </div>
+            </div>
+          );
+        })()
+      ) : null}
 
       {/* Period Filter Bar */}
       <div className="period-filter-card">

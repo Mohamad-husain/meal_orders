@@ -28,6 +28,57 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
     // 1. Live metric: New Orders Now (all-time NEW status needing action)
     const newOrdersCount = await Order.countDocuments({ status: 'NEW' });
 
+    // 1b. Fixed Today metrics (always computed in ENV.APP_TIMEZONE regardless of period filter)
+    const todayRange = calculateDateRange('today', undefined, undefined, ENV.APP_TIMEZONE);
+    const todayFilter = {
+      createdAt: {
+        $gte: todayRange.startDate,
+        $lt: todayRange.endDate
+      }
+    };
+
+    const [todayOrdersCount, todayCurrencyAgg] = await Promise.all([
+      Order.countDocuments(todayFilter),
+      Order.aggregate([
+        {
+          $match: {
+            ...todayFilter,
+            status: 'COMPLETED'
+          }
+        },
+        {
+          $group: {
+            _id: { $ifNull: ['$currency', LEGACY_DEFAULT_CURRENCY] },
+            totalValueInCents: { $sum: '$totalInCents' },
+            count: { $sum: 1 }
+          }
+        }
+      ])
+    ]);
+
+    const todayRevenueByCurrency: Record<string, { total: number; totalInCents: number; count: number }> = {};
+    let todayCompletedOrdersCount = 0;
+    for (const item of todayCurrencyAgg) {
+      const cur = resolveCurrencyCode(item._id, LEGACY_DEFAULT_CURRENCY);
+      const valInMinor = item.totalValueInCents || 0;
+      const cnt = item.count || 0;
+      if (!todayRevenueByCurrency[cur]) {
+        todayRevenueByCurrency[cur] = {
+          total: 0,
+          totalInCents: 0,
+          count: 0
+        };
+      }
+      todayRevenueByCurrency[cur].totalInCents += valInMinor;
+      todayRevenueByCurrency[cur].count += cnt;
+      todayRevenueByCurrency[cur].total = toMajorUnits(todayRevenueByCurrency[cur].totalInCents, cur);
+      todayCompletedOrdersCount += cnt;
+    }
+
+    const todayPrimaryStats = todayRevenueByCurrency[ENV.CURRENCY];
+    const todayPrimaryRevenue = todayPrimaryStats ? todayPrimaryStats.total : 0;
+    const todayPrimaryMinorUnits = todayPrimaryStats ? todayPrimaryStats.totalInCents : 0;
+
     // 2. Orders in period query filter
     const periodFilter = {
       createdAt: {
@@ -273,6 +324,17 @@ export async function getOverviewAnalytics(req: Request, res: Response): Promise
       success: true,
       currency: ENV.CURRENCY,
       primaryCompletedCurrency,
+      today: {
+        timezone: ENV.APP_TIMEZONE,
+        startDate: todayRange.startDate.toISOString(),
+        endDate: todayRange.endDate.toISOString(),
+        ordersCount: todayOrdersCount,
+        completedOrdersCount: todayCompletedOrdersCount,
+        revenue: todayPrimaryRevenue,
+        revenueInCents: todayPrimaryMinorUnits,
+        currency: ENV.CURRENCY,
+        revenueByCurrency: todayRevenueByCurrency
+      },
       range: {
         period: typeof period === 'string' ? period : 'today',
         startDate: range.startDate.toISOString(),

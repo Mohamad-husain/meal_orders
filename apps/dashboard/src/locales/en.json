@@ -24,6 +24,10 @@
   "overview": {
     "title": "Operational Overview & Analytics",
     "subtitle": "Monitor store performance, order flow, and meal popularity",
+    "todayRevenue": "Today's Revenue",
+    "todayRevenueSubtitle": "Completed orders value for today",
+    "todayOrdersCount": "Today's Orders Count",
+    "todayOrdersSubtitle": "All orders placed today (all statuses)",
     "period": "Period",
     "today": "Today",
     "last7days": "Last 7 Days",
