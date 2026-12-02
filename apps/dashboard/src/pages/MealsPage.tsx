@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   Search,
   Trash2,
+  UtensilsCrossed,
   X
 } from 'lucide-react';
 import { apiRequest, getFullImageUrl } from '../api/client.js';
@@ -53,6 +54,7 @@ export const MealsPage: React.FC = () => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   const { t, formatCurrency, getLocalizedText } = useLanguage();
 
@@ -376,96 +378,115 @@ export const MealsPage: React.FC = () => {
         </div>
       ) : (
         <div className="meals-grid">
-          {filteredMeals.map((meal) => (
-            <div key={meal._id} className="meal-card card">
-              <div className="meal-card-image-wrap">
-                <img
-                  src={meal.imageUrl || getFullImageUrl(meal.image)}
-                  alt={getLocalizedText(meal.name)}
-                  className="meal-card-img"
-                  loading="lazy"
-                  onError={(e) => {
-                    // Fallback to placeholder if broken image
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                />
-                <span
-                  className={`badge meal-avail-badge ${
-                    meal.isAvailable ? 'badge-status-completed' : 'badge-status-cancelled'
-                  }`}
-                >
-                  {meal.isAvailable ? t('meals.available') : t('meals.unavailable')}
-                </span>
-              </div>
+          {filteredMeals.map((meal) => {
+            const imageSrc = meal.imageUrl || getFullImageUrl(meal.image);
+            const imageKey = `${meal._id}:${imageSrc}`;
+            const hasValidImage = Boolean(imageSrc) && !brokenImages[imageKey];
 
-              <div className="meal-card-content">
-                <div className="meal-card-title-row">
-                  <h3 className="meal-card-title">{getLocalizedText(meal.name)}</h3>
-                  <span className="meal-card-price" dir="ltr">
-                    {formatCurrency(meal.price, meal.currency || 'EGP')}
+            return (
+              <div key={meal._id} className="meal-card card">
+                <div className="meal-card-image-wrap">
+                  {hasValidImage ? (
+                    <img
+                      src={imageSrc}
+                      alt={getLocalizedText(meal.name)}
+                      className="meal-card-img"
+                      loading="lazy"
+                      onError={() => {
+                        setBrokenImages((prev) => ({ ...prev, [imageKey]: true }));
+                      }}
+                    />
+                  ) : (
+                    <div className="meal-card-placeholder" aria-hidden="true">
+                      <div className="meal-card-placeholder-icon">
+                        <UtensilsCrossed size={24} />
+                      </div>
+                    </div>
+                  )}
+
+                  <span
+                    className={`badge meal-avail-badge ${
+                      meal.isAvailable ? 'badge-status-completed' : 'badge-status-cancelled'
+                    }`}
+                  >
+                    <span className="meal-avail-dot" aria-hidden="true" />
+                    <span>{meal.isAvailable ? t('meals.available') : t('meals.unavailable')}</span>
                   </span>
                 </div>
 
-                {isLegacyMeal(meal) && (
-                  <div style={{ marginBottom: '8px' }}>
-                    <span className="badge badge-status-preparing">
-                      {t('meals.needsKdBadge')}
+                <div className="meal-card-content">
+                  <div className="meal-card-title-row">
+                    <h3 className="meal-card-title">{getLocalizedText(meal.name)}</h3>
+                    <span className="meal-card-price" dir="ltr">
+                      {formatCurrency(meal.price, meal.currency || 'EGP')}
                     </span>
                   </div>
-                )}
 
-                {meal.description && (
-                  <p className="meal-card-desc">
-                    {getLocalizedText(meal.description)}
-                  </p>
-                )}
+                  {isLegacyMeal(meal) && (
+                    <div>
+                      <span className="badge badge-status-preparing">
+                        {t('meals.needsKdBadge')}
+                      </span>
+                    </div>
+                  )}
 
-                <div className="meal-card-actions">
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${isLegacyMeal(meal) ? 'btn-primary' : 'btn-secondary'}`}
-                    onClick={() => handleOpenEditModal(meal)}
-                  >
-                    <Edit2 size={15} />
-                    <span>{isLegacyMeal(meal) ? t('meals.setKdPrice') : t('meals.editMeal')}</span>
-                  </button>
+                  {meal.description && getLocalizedText(meal.description) && (
+                    <p className="meal-card-desc">
+                      {getLocalizedText(meal.description)}
+                    </p>
+                  )}
 
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${
-                      meal.isAvailable ? 'btn-outline-danger' : 'btn-outline-success'
-                    }`}
-                    onClick={() => handleToggleAvailability(meal)}
-                  >
-                    {meal.isAvailable ? (
-                      <>
-                        <XCircle size={15} />
-                        <span>{t('meals.unavailable')}</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 size={15} />
-                        <span>{t('meals.available')}</span>
-                      </>
-                    )}
-                  </button>
+                  <div className="meal-card-actions">
+                    <button
+                      type="button"
+                      className={`meal-action-btn meal-action-edit ${
+                        isLegacyMeal(meal) ? 'is-legacy' : ''
+                      }`}
+                      onClick={() => handleOpenEditModal(meal)}
+                    >
+                      <Edit2 size={15} />
+                      <span>{isLegacyMeal(meal) ? t('meals.setKdPrice') : t('meals.editMeal')}</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    className="btn btn-outline-danger btn-sm"
-                    onClick={() => {
-                      setDeleteError('');
-                      setDeletingMeal(meal);
-                    }}
-                    title={t('meals.deleteMeal')}
-                  >
-                    <Trash2 size={15} />
-                    <span>{t('meals.deleteMeal')}</span>
-                  </button>
+                    <div className="meal-card-actions-row">
+                      <button
+                        type="button"
+                        className={`meal-action-btn ${
+                          meal.isAvailable ? 'meal-action-disable' : 'meal-action-enable'
+                        }`}
+                        onClick={() => handleToggleAvailability(meal)}
+                      >
+                        {meal.isAvailable ? (
+                          <>
+                            <XCircle size={15} />
+                            <span>{t('meals.unavailable')}</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 size={15} />
+                            <span>{t('meals.available')}</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="meal-action-btn meal-action-delete"
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeletingMeal(meal);
+                        }}
+                        title={t('meals.deleteMeal')}
+                      >
+                        <Trash2 size={15} />
+                        <span>{t('meals.deleteMeal')}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
