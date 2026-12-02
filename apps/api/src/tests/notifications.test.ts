@@ -5,6 +5,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import bcrypt from 'bcryptjs';
 import { app } from '../app.js';
 import { Admin } from '../models/Admin.js';
+import { Customer } from '../models/Customer.js';
 import { Meal } from '../models/Meal.js';
 import { Order } from '../models/Order.js';
 import { Notification } from '../models/Notification.js';
@@ -12,6 +13,8 @@ import { Notification } from '../models/Notification.js';
 let mongoServer: MongoMemoryServer;
 let admin1Token: string;
 let admin2Token: string;
+let customer1Token: string;
+let customer2Token: string;
 let mealId: string;
 
 const guestToken1 = 'test-guest-token-111111111111111111111111';
@@ -30,6 +33,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await Admin.deleteMany({});
+  await Customer.deleteMany({});
   await Meal.deleteMany({});
   await Order.deleteMany({});
   await Notification.deleteMany({});
@@ -57,6 +61,28 @@ beforeEach(async () => {
     .send({ email: 'admin2@mealorders.com', password: 'password123!' });
   admin2Token = login2.body.token;
 
+  const cust1Reg = await request(app)
+    .post('/api/customer/auth/register')
+    .set('X-Forwarded-For', '10.3.0.1')
+    .send({
+      email: 'cust1@example.com',
+      username: 'Ahmad Customer',
+      phone: '0599123456',
+      password: 'Password123!'
+    });
+  customer1Token = cust1Reg.body.token;
+
+  const cust2Reg = await request(app)
+    .post('/api/customer/auth/register')
+    .set('X-Forwarded-For', '10.3.0.2')
+    .send({
+      email: 'cust2@example.com',
+      username: 'Other Customer',
+      phone: '0599123999',
+      password: 'Password123!'
+    });
+  customer2Token = cust2Reg.body.token;
+
   // Create an available meal
   const meal = await Meal.create({
     name: { en: 'Shawarma Meal', ar: 'وجبة شاورما' },
@@ -71,12 +97,11 @@ beforeEach(async () => {
 
 describe('In-App Notifications: End-to-End Workflow & Security', () => {
   it('creates an admin notification when order is placed, and handles independent admin read states', async () => {
-    // 1. Customer places order with Guest Token 1
+    // 1. Authenticated customer places order
     const orderRes = await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken1)
+      .set('Authorization', `Bearer ${customer1Token}`)
       .send({
-        customer: { name: 'Ahmad Guest', phone: '0599123456' },
         items: [{ mealId, quantity: 2, reviewedPrice: 30.0 }]
       });
 
@@ -137,10 +162,9 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     // First submit
     const res1 = await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken1)
+      .set('Authorization', `Bearer ${customer1Token}`)
       .set('Idempotency-Key', idempotencyKey)
       .send({
-        customer: { name: 'Khaled', phone: '0599112233' },
         items: [{ mealId, quantity: 1, reviewedPrice: 30.0 }]
       });
     expect(res1.status).toBe(201);
@@ -157,10 +181,9 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     // Retry same order submit (idempotent duplicate)
     const res2 = await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken1)
+      .set('Authorization', `Bearer ${customer1Token}`)
       .set('Idempotency-Key', idempotencyKey)
       .send({
-        customer: { name: 'Khaled', phone: '0599112233' },
         items: [{ mealId, quantity: 1, reviewedPrice: 30.0 }]
       });
     expect(res2.status).toBe(200);
@@ -174,13 +197,12 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     expect(listAfterRetry.body.notifications[0].isRead).toBe(true);
   });
 
-  it('does not trigger customer notifications on order status transitions while preserving guest isolation and hiding status', async () => {
+  it('does not trigger customer notifications on order status transitions while preserving customer isolation and hiding status', async () => {
     // 1. Customer 1 places order
     const orderRes = await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken1)
+      .set('Authorization', `Bearer ${customer1Token}`)
       .send({
-        customer: { name: 'Sami', phone: '0599778899' },
         items: [{ mealId, quantity: 1, reviewedPrice: 30.0 }]
       });
     const orderNumber = orderRes.body.orderNumber;
@@ -222,16 +244,22 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     const guestDbNotifs = await Notification.find({ recipientType: 'GUEST' });
     expect(guestDbNotifs).toHaveLength(0);
 
-    // 3. GUEST ISOLATION SECURITY CHECK: Customer 2 cannot view Customer 1's order details
+    // 3. CUSTOMER ISOLATION SECURITY CHECK: Customer 2 cannot view Customer 1's order details
     const cust2OrderAttempt = await request(app)
       .get(`/api/customer/orders/${orderNumber}`)
-      .set('x-guest-token', guestToken2);
+      .set('Authorization', `Bearer ${customer2Token}`);
     expect(cust2OrderAttempt.status).toBe(403);
+
+    // Guest token also cannot view Customer 1's order
+    const guestOrderAttempt = await request(app)
+      .get(`/api/customer/orders/${orderNumber}`)
+      .set('x-guest-token', guestToken2);
+    expect(guestOrderAttempt.status).toBe(403);
 
     // Customer 1 CAN view their own protected order details, without status exposed
     const cust1OrderView = await request(app)
       .get(`/api/customer/orders/${orderNumber}`)
-      .set('x-guest-token', guestToken1);
+      .set('Authorization', `Bearer ${customer1Token}`);
     expect(cust1OrderView.status).toBe(200);
     expect(cust1OrderView.body.order.orderNumber).toBe(orderNumber);
     expect(cust1OrderView.body.order.status).toBeUndefined();
@@ -241,9 +269,8 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     // Customer places order
     await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken1)
+      .set('Authorization', `Bearer ${customer1Token}`)
       .send({
-        customer: { name: 'Huda', phone: '0599000111' },
         items: [{ mealId, quantity: 1, reviewedPrice: 30.0 }]
       });
 

@@ -5,6 +5,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import bcrypt from 'bcryptjs';
 import { app } from '../app.js';
 import { Admin } from '../models/Admin.js';
+import { Customer } from '../models/Customer.js';
 import { Meal } from '../models/Meal.js';
 import { Order } from '../models/Order.js';
 import { WeeklyPlan } from '../models/WeeklyPlan.js';
@@ -13,10 +14,9 @@ import { getJerusalemTodayDateString } from '../utils/dateUtils.js';
 
 let mongoServer: MongoMemoryServer;
 let adminToken: string;
+let customerToken: string;
 let meal1Id: string;
 let meal2Id: string;
-
-const guestToken = 'weekly-plan-test-guest-token-123456';
 
 // Helper to get future date string
 function getFutureDate(daysAhead: number): string {
@@ -39,6 +39,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await Admin.deleteMany({});
+  await Customer.deleteMany({});
   await Meal.deleteMany({});
   await Order.deleteMany({});
   await WeeklyPlan.deleteMany({});
@@ -56,6 +57,17 @@ beforeEach(async () => {
     .post('/api/admin/auth/login')
     .send({ email: 'admin@mealorders.com', password: 'password123!' });
   adminToken = login.body.token;
+
+  const custReg = await request(app)
+    .post('/api/customer/auth/register')
+    .set('X-Forwarded-For', '10.4.0.1')
+    .send({
+      email: 'ahmed@example.com',
+      username: 'Ahmed Mostafa',
+      phone: '01012345678',
+      password: 'Password123!'
+    });
+  customerToken = custReg.body.token;
 
   const meal1 = await Meal.create({
     name: { en: 'Koshary', ar: 'كشري مصري' },
@@ -113,7 +125,7 @@ describe('Weekly Order Plans API', () => {
 
     const res = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send(payload);
 
     expect(res.status).toBe(201);
@@ -159,7 +171,7 @@ describe('Weekly Order Plans API', () => {
 
     const res = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send(payload);
 
     expect(res.status).toBe(400);
@@ -187,7 +199,7 @@ describe('Weekly Order Plans API', () => {
 
     const res = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send(payload);
 
     expect(res.status).toBe(400);
@@ -210,7 +222,7 @@ describe('Weekly Order Plans API', () => {
 
     const res = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send(payload);
 
     expect(res.status).toBe(400);
@@ -237,7 +249,7 @@ describe('Weekly Order Plans API', () => {
 
     const res = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send(payload);
 
     expect(res.status).toBe(400);
@@ -264,7 +276,7 @@ describe('Weekly Order Plans API', () => {
     // 1st request
     const res1 = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', key)
       .send(payload);
 
@@ -274,7 +286,7 @@ describe('Weekly Order Plans API', () => {
     // 2nd request with same key and payload
     const res2 = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', key)
       .send(payload);
 
@@ -294,7 +306,7 @@ describe('Weekly Order Plans API', () => {
 
     const planRes = await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
         customer: { name: 'Ahmed', phone: '01012345678' },
         startDate: day1,
@@ -330,7 +342,7 @@ describe('Weekly Order Plans API', () => {
     const day = getFutureDate(1);
     await request(app)
       .post('/api/plans')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
         customer: { name: 'Ahmed', phone: '01012345678' },
         startDate: day,
@@ -341,7 +353,7 @@ describe('Weekly Order Plans API', () => {
     // Also create 1 instant order
     await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken)
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
         customer: { name: 'Instant Customer', phone: '01099999999' },
         items: [{ mealId: meal1Id, quantity: 1, reviewedPrice: 45.0 }]

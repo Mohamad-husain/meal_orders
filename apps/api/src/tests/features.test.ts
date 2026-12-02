@@ -234,21 +234,59 @@ describe('Feature 1: Customer Auth, Normalization, Isolation & Admin Users', () 
     expect(logoutRes.body.success).toBe(true);
   });
 
-  it('links new orders to session customerId without auto-linking old/guest orders, and blocks disabled accounts', async () => {
-    const guestToken = 'legacy-guest-token-1234567890';
+  it('rejects unauthenticated/guest order creation and derives customer identity from DB session with snapshot preservation', async () => {
+    const legacyGuestToken = 'legacy-guest-token-1234567890';
 
-    // 1. Old/guest order created BEFORE registration with matching phone
-    const guestOrderRes = await request(app)
+    // 1. Legacy order seeded directly in DB (before auth enforcement) with matching phone
+    await Order.create({
+      orderNumber: 'MO-LEGACY-001',
+      customer: { name: 'Legacy Guest', phone: '0595554433' },
+      items: [
+        {
+          mealId: new mongoose.Types.ObjectId(mealId),
+          name: { en: 'Grilled Chicken', ar: 'دجاج مشوي' },
+          unitPrice: 50,
+          unitPriceInCents: 5000,
+          quantity: 1,
+          subtotalInCents: 5000
+        }
+      ],
+      total: 50,
+      totalInCents: 5000,
+      currency: 'ILS',
+      status: 'NEW',
+      guestTokenHash: (await import('../utils/guestToken.js')).hashGuestToken(legacyGuestToken)
+    });
+
+    // 2. Direct unauthenticated and guest-only attempts to create orders/plans MUST be rejected
+    const unauthOrder = await request(app)
       .post('/api/orders')
-      .set('x-guest-token', guestToken)
       .send({
-        customer: { name: 'Mona Guest', phone: '0595554433' },
+        customer: { name: 'Hacker', phone: '0590000000' },
         items: [{ mealId, quantity: 1, reviewedPrice: 50 }]
       });
-    expect(guestOrderRes.status).toBe(201);
-    const guestOrderNum = guestOrderRes.body.orderNumber;
+    expect(unauthOrder.status).toBe(401);
 
-    // 2. Customer registers with the same phone number
+    const guestOnlyOrder = await request(app)
+      .post('/api/orders')
+      .set('x-guest-token', legacyGuestToken)
+      .send({
+        customer: { name: 'Guest', phone: '0590000000' },
+        items: [{ mealId, quantity: 1, reviewedPrice: 50 }]
+      });
+    expect(guestOnlyOrder.status).toBe(401);
+
+    const unauthPlan = await request(app)
+      .post('/api/plans')
+      .set('x-guest-token', legacyGuestToken)
+      .send({
+        startDate: '2099-01-01',
+        endDate: '2099-01-02',
+        days: [{ pickupDate: '2099-01-01', items: [{ mealId, quantity: 1, reviewedPrice: 50 }] }]
+      });
+    expect(unauthPlan.status).toBe(401);
+
+    // 3. Customer registers with the same phone number
     const reg = await request(app)
       .post('/api/customer/auth/register')
       .set('X-Forwarded-For', nextTestIp())
@@ -262,25 +300,74 @@ describe('Feature 1: Customer Auth, Normalization, Isolation & Admin Users', () 
     const customerId = reg.body.customer._id;
     const customerToken = reg.body.token;
 
-    // Legacy guest order is NOT auto-linked
+    // Legacy order is NOT auto-linked
     const myOrdersBefore = await request(app)
       .get('/api/customer/orders')
       .set('Authorization', `Bearer ${customerToken}`);
     expect(myOrdersBefore.status).toBe(200);
     expect(myOrdersBefore.body.orders).toHaveLength(0);
 
-    // 3. Authenticated customer places a new order (even if body has spoofed customerId)
+    // 4. Authenticated customer places a new order WITHOUT name/phone form, even with spoofed body fields
     const authOrderRes = await request(app)
       .post('/api/orders')
       .set('Authorization', `Bearer ${customerToken}`)
       .send({
         customerId: new mongoose.Types.ObjectId().toString(),
-        customer: { name: 'Mona', phone: '0595554433' },
-        items: [{ mealId, quantity: 2, reviewedPrice: 50 }]
+        customer: { name: 'Spoofed Name', phone: '0590000000' },
+        items: [{ mealId, quantity: 2, reviewedPrice: 50 }],
+        notes: 'No garlic'
       });
     expect(authOrderRes.status).toBe(201);
     expect(authOrderRes.body.status).toBeUndefined();
     const authOrderNum = authOrderRes.body.orderNumber;
+
+    // Verify order saved DB customer username & phone snapshot, ignoring spoofed payload
+    const savedOrder = await Order.findOne({ orderNumber: authOrderNum }).lean();
+    expect(savedOrder).toBeTruthy();
+    expect(String(savedOrder?.customerId)).toBe(customerId);
+    expect(savedOrder?.customer.name).toBe('Mona');
+    expect(savedOrder?.customer.phone).toBe('0595554433');
+
+    // Update customer profile later; verify order snapshot remains intact in Dashboard & Excel export
+    await Customer.updateOne(
+      { _id: customerId },
+      { $set: { username: 'Mona Updated', phone: '0599990000' } }
+    );
+    const adminOrdersCheck = await request(app)
+      .get(`/api/admin/orders?search=${authOrderNum}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminOrdersCheck.status).toBe(200);
+    expect(adminOrdersCheck.body.orders[0].customer.name).toBe('Mona');
+    expect(adminOrdersCheck.body.orders[0].customer.phone).toBe('0595554433');
+
+    const exportSnapshotRes = await request(app)
+      .get(`/api/admin/orders/export?period=today&search=${authOrderNum}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .buffer(true)
+      .parse(binaryParser);
+    expect(exportSnapshotRes.status).toBe(200);
+    const wbSnapshot = new ExcelJS.Workbook();
+    await wbSnapshot.xlsx.load(exportSnapshotRes.body);
+    const snapRow = wbSnapshot.getWorksheet(1)!.getRow(2);
+    expect(snapRow.getCell(1).value).toBe(authOrderNum);
+    expect(snapRow.getCell(3).value).toBe('Mona');
+    expect(snapRow.getCell(4).value).toBe('0595554433');
+
+    // Restore profile for remaining assertions
+    await Customer.updateOne(
+      { _id: customerId },
+      { $set: { username: 'Mona', phone: '0595554433' } }
+    );
+
+    // Incomplete customer profile in DB is rejected cleanly
+    await Customer.updateOne({ _id: customerId }, { $set: { phone: '' } });
+    const incompleteOrderRes = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ items: [{ mealId, quantity: 1, reviewedPrice: 50 }] });
+    expect(incompleteOrderRes.status).toBe(400);
+    expect(incompleteOrderRes.body.code).toBe('INCOMPLETE_CUSTOMER_PROFILE');
+    await Customer.updateOne({ _id: customerId }, { $set: { phone: '0595554433' } });
 
     // Linked to verified session customerId
     const myOrdersAfter = await request(app)
@@ -291,14 +378,14 @@ describe('Feature 1: Customer Auth, Normalization, Isolation & Admin Users', () 
     expect(myOrdersAfter.body.orders[0].orderNumber).toBe(authOrderNum);
     expect(myOrdersAfter.body.orders[0].status).toBeUndefined();
 
-    // Old guest order still accessible via guest token without status
+    // Legacy guest order still accessible via guest token without status
     const guestView = await request(app)
-      .get(`/api/customer/orders/${guestOrderNum}`)
-      .set('x-guest-token', guestToken);
+      .get('/api/customer/orders/MO-LEGACY-001')
+      .set('x-guest-token', legacyGuestToken);
     expect(guestView.status).toBe(200);
     expect(guestView.body.order.status).toBeUndefined();
 
-    // 4. Admin lists users, searches, and views user details
+    // 5. Admin lists users, searches, and views user details
     const adminUsersList = await request(app)
       .get('/api/admin/users?search=mona')
       .set('Authorization', `Bearer ${adminToken}`);
@@ -315,7 +402,7 @@ describe('Feature 1: Customer Auth, Normalization, Isolation & Admin Users', () 
     expect(adminUserDetail.body.orders).toHaveLength(1);
     expect(adminUserDetail.body.orders[0].orderNumber).toBe(authOrderNum);
 
-    // 5. Admin disables customer account
+    // 6. Admin disables customer account
     const disableRes = await request(app)
       .patch(`/api/admin/users/${customerId}/status`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -347,7 +434,6 @@ describe('Feature 1: Customer Auth, Normalization, Isolation & Admin Users', () 
       .post('/api/orders')
       .set('Authorization', `Bearer ${customerToken}`)
       .send({
-        customer: { name: 'Mona', phone: '0595554433' },
         items: [{ mealId, quantity: 1, reviewedPrice: 50 }]
       });
     expect(createBlocked.status).toBe(403);

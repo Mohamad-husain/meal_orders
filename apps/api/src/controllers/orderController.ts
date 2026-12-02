@@ -3,8 +3,8 @@ import mongoose from 'mongoose';
 import ExcelJS from 'exceljs';
 import { Order } from '../models/Order.js';
 import { Meal } from '../models/Meal.js';
+import { Customer } from '../models/Customer.js';
 import { Notification } from '../models/Notification.js';
-import { hashGuestToken } from '../utils/guestToken.js';
 import { ENV } from '../config/env.js';
 import { AuthRequest, OrderStatus, IOrderItem } from '../types/index.js';
 import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
@@ -13,8 +13,7 @@ import { calculateDateRange } from '../utils/dateRange.js';
 import { getJerusalemTodayDateString, isValidDateString } from '../utils/dateUtils.js';
 import { logSafeError } from '../utils/safeLogger.js';
 import { WeeklyPlan } from '../models/WeeklyPlan.js';
-
-const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
+import { isValidPhone } from '../utils/normalize.js';
 
 const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   NEW: ['PREPARING', 'CANCELLED'],
@@ -25,40 +24,52 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 export async function createOrder(req: AuthRequest, res: Response): Promise<void> {
-  const { customer, items, notes, idempotencyKey: bodyKey } = req.body;
+  if (!req.customer?.id) {
+    res.status(401).json({
+      success: false,
+      code: 'UNAUTHORIZED',
+      message: 'Customer authentication is required to place an order'
+    });
+    return;
+  }
+
+  const customerDoc = await Customer.findById(req.customer.id)
+    .select('_id username phone isActive')
+    .lean();
+
+  if (!customerDoc) {
+    res.status(401).json({
+      success: false,
+      code: 'UNAUTHORIZED',
+      message: 'Invalid or expired customer session'
+    });
+    return;
+  }
+
+  if (customerDoc.isActive === false) {
+    res.status(403).json({
+      success: false,
+      code: 'ACCOUNT_DISABLED',
+      message: 'Your account has been disabled'
+    });
+    return;
+  }
+
+  const name = (customerDoc.username || '').trim();
+  const phone = (customerDoc.phone || '').trim();
+
+  if (!name || name.length < 2 || name.length > 100 || !phone || !isValidPhone(phone)) {
+    res.status(400).json({
+      success: false,
+      code: 'INCOMPLETE_CUSTOMER_PROFILE',
+      message: 'Your account is missing a valid username or phone number required to place an order'
+    });
+    return;
+  }
+
+  const { items, notes, idempotencyKey: bodyKey } = req.body || {};
   const headerKey = req.header('Idempotency-Key');
   const idempotencyKey = (headerKey || bodyKey || '').trim();
-
-  // Validate customer
-  if (!customer || typeof customer !== 'object') {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Customer information is required'
-    });
-    return;
-  }
-
-  const name = (customer.name || '').trim();
-  const phone = (customer.phone || '').trim();
-
-  if (!name || name.length < 2 || name.length > 100) {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Valid customer name is required (2-100 characters)'
-    });
-    return;
-  }
-
-  if (!phone || !PHONE_REGEX.test(phone)) {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Valid phone number is required (7-15 digits)'
-    });
-    return;
-  }
 
   // Validate items
   if (!Array.isArray(items) || items.length === 0) {
@@ -110,7 +121,7 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
   let payloadHash = '';
   if (idempotencyKey) {
     payloadHash = createPayloadHash({
-      customerId: req.customer?.id || '',
+      customerId: customerDoc._id.toString(),
       customer: { name, phone },
       items: normalizedItems.sort((a, b) => a.mealId.localeCompare(b.mealId)),
       notes: (notes || '').trim()
@@ -212,9 +223,7 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
     return;
   }
 
-  const rawGuestToken = (req.headers['x-guest-token'] as string) || '';
-  const guestTokenHash = rawGuestToken.trim() ? hashGuestToken(rawGuestToken) : undefined;
-  const customerId = req.customer?.id ? new mongoose.Types.ObjectId(req.customer.id) : undefined;
+  const customerId = customerDoc._id;
 
   const order = new Order({
     orderNumber: generateOrderNumber(),
@@ -230,7 +239,6 @@ export async function createOrder(req: AuthRequest, res: Response): Promise<void
     status: 'NEW',
     idempotencyKey: idempotencyKey || undefined,
     idempotencyHash: payloadHash || undefined,
-    guestTokenHash,
     customerId,
     version: 1
   });

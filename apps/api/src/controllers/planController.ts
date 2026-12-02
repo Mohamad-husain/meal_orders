@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { WeeklyPlan, IWeeklyPlanDay } from '../models/WeeklyPlan.js';
 import { Order, IOrderItemDoc } from '../models/Order.js';
 import { Meal } from '../models/Meal.js';
+import { Customer } from '../models/Customer.js';
 import { Notification } from '../models/Notification.js';
 import { hashGuestToken } from '../utils/guestToken.js';
 import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
@@ -11,44 +12,55 @@ import { isValidDateString, isDateInPast, getDaysDiff } from '../utils/dateUtils
 import { logSafeError } from '../utils/safeLogger.js';
 import { AuthRequest } from '../types/index.js';
 import { toCustomerOrderDTO, toCustomerPlanDTO } from '../utils/customerDto.js';
-
-const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
+import { isValidPhone } from '../utils/normalize.js';
 
 export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise<void> {
-  const { customer, startDate, endDate, days, idempotencyKey: bodyKey } = req.body;
+  if (!req.customer?.id) {
+    res.status(401).json({
+      success: false,
+      code: 'UNAUTHORIZED',
+      message: 'Customer authentication is required to create a weekly plan'
+    });
+    return;
+  }
+
+  const customerDoc = await Customer.findById(req.customer.id)
+    .select('_id username phone isActive')
+    .lean();
+
+  if (!customerDoc) {
+    res.status(401).json({
+      success: false,
+      code: 'UNAUTHORIZED',
+      message: 'Invalid or expired customer session'
+    });
+    return;
+  }
+
+  if (customerDoc.isActive === false) {
+    res.status(403).json({
+      success: false,
+      code: 'ACCOUNT_DISABLED',
+      message: 'Your account has been disabled'
+    });
+    return;
+  }
+
+  const name = (customerDoc.username || '').trim();
+  const phone = (customerDoc.phone || '').trim();
+
+  if (!name || name.length < 2 || name.length > 100 || !phone || !isValidPhone(phone)) {
+    res.status(400).json({
+      success: false,
+      code: 'INCOMPLETE_CUSTOMER_PROFILE',
+      message: 'Your account is missing a valid username or phone number required to create a plan'
+    });
+    return;
+  }
+
+  const { startDate, endDate, days, idempotencyKey: bodyKey } = req.body || {};
   const headerKey = req.header('Idempotency-Key');
   const idempotencyKey = (headerKey || bodyKey || '').trim();
-
-  // Validate customer
-  if (!customer || typeof customer !== 'object') {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Customer information is required'
-    });
-    return;
-  }
-
-  const name = (customer.name || '').trim();
-  const phone = (customer.phone || '').trim();
-
-  if (!name || name.length < 2 || name.length > 100) {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Valid customer name is required (2-100 characters)'
-    });
-    return;
-  }
-
-  if (!phone || !PHONE_REGEX.test(phone)) {
-    res.status(400).json({
-      success: false,
-      code: 'VALIDATION_ERROR',
-      message: 'Valid phone number is required (7-15 digits)'
-    });
-    return;
-  }
 
   // Validate dates
   if (!startDate || !isValidDateString(startDate)) {
@@ -192,14 +204,11 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
     }
   }
 
-  // Guest token hash & optional authenticated customerId
-  const rawToken = req.headers['x-guest-token'] as string;
-  const guestTokenHash = rawToken && rawToken.trim() ? hashGuestToken(rawToken.trim()) : undefined;
-  const customerId = req.customer?.id ? new mongoose.Types.ObjectId(req.customer.id) : undefined;
+  const customerId = customerDoc._id;
 
   // Normalized payload for idempotency
   const normalizedPayload = {
-    customerId: req.customer?.id || '',
+    customerId: customerId.toString(),
     customer: { name, phone },
     startDate,
     endDate,
@@ -371,7 +380,6 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
         currency: 'EGP',
         notes: prep.notes || '',
         status: 'NEW',
-        guestTokenHash,
         customerId,
         planId,
         planNumber,
@@ -398,7 +406,6 @@ export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise
     const plan = await WeeklyPlan.create({
       _id: planId,
       planNumber,
-      guestTokenHash,
       customerId,
       customer: { name, phone },
       startDate,

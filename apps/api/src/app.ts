@@ -103,12 +103,12 @@ app.post('/api/customer/auth/login', loginLimiter, asyncHandler(customerAuthCont
 app.post('/api/customer/auth/logout', asyncHandler(customerAuthController.logout));
 app.get('/api/customer/auth/me', requireCustomer, asyncHandler(customerAuthController.getMe));
 
-// Public/Customer Orders (Rate-limited; supports authenticated customer or guest)
-app.post('/api/orders', orderLimiter, optionalCustomer, asyncHandler(orderController.createOrder));
+// Authenticated Customer Orders (Rate-limited; rejects unauthenticated / guest requests)
+app.post('/api/orders', orderLimiter, requireCustomer, asyncHandler(orderController.createOrder));
 app.get('/api/customer/orders', requireCustomer, asyncHandler(customerAuthController.getMyOrders));
 
-// Weekly Plans (Rate-limited creation; supports authenticated customer or guest)
-app.post('/api/plans', orderLimiter, optionalCustomer, asyncHandler(planController.createWeeklyPlan));
+// Weekly Plans (Rate-limited creation requires authenticated customer; legacy read supports guest token or customer)
+app.post('/api/plans', orderLimiter, requireCustomer, asyncHandler(planController.createWeeklyPlan));
 app.get('/api/customer/plans', optionalCustomer, asyncHandler(planController.getCustomerPlans));
 app.get('/api/customer/plans/:id', optionalCustomer, asyncHandler(planController.getCustomerPlanById));
 

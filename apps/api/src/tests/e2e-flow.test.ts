@@ -5,11 +5,13 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import bcrypt from 'bcryptjs';
 import { app } from '../app.js';
 import { Admin } from '../models/Admin.js';
+import { Customer } from '../models/Customer.js';
 import { Meal } from '../models/Meal.js';
 import { Order } from '../models/Order.js';
 
 let mongoServer: MongoMemoryServer;
 let adminToken: string;
+let customerToken: string;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -23,6 +25,19 @@ beforeAll(async () => {
     email: 'admin@restaurant.com',
     passwordHash
   });
+
+  // Seed Customer
+  await Customer.deleteMany({});
+  const custReg = await request(app)
+    .post('/api/customer/auth/register')
+    .set('X-Forwarded-For', '10.2.0.1')
+    .send({
+      email: 'sarah@example.com',
+      username: 'Sarah Khalil',
+      phone: '+970599887766',
+      password: 'CustomerSecret123!'
+    });
+  customerToken = custReg.body.token;
 });
 
 afterAll(async () => {
@@ -98,16 +113,13 @@ describe('Full End-to-End Meal Orders Journey', () => {
     expect(found.imageUrl).toBeDefined();
   });
 
-  it('Step 4: Customer places order as guest, server calculates total in minor units and saves order', async () => {
+  it('Step 4: Authenticated customer places order without customer form, server derives identity and saves order', async () => {
     const idempotencyKey = 'CLIENT-IDEM-001';
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', idempotencyKey)
       .send({
-        customer: {
-          name: 'Sarah Khalil',
-          phone: '+970599887766'
-        },
         items: [
           {
             mealId: createdMealId,

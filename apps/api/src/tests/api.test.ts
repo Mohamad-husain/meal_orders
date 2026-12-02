@@ -5,11 +5,13 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import bcrypt from 'bcryptjs';
 import { app } from '../app.js';
 import { Admin } from '../models/Admin.js';
+import { Customer } from '../models/Customer.js';
 import { Meal } from '../models/Meal.js';
 import { Order } from '../models/Order.js';
 
 let mongoServer: MongoMemoryServer;
 let adminToken: string;
+let customerToken: string;
 let availableMealId: string;
 let unavailableMealId: string;
 
@@ -26,6 +28,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await Admin.deleteMany({});
+  await Customer.deleteMany({});
   await Meal.deleteMany({});
   await Order.deleteMany({});
 
@@ -42,6 +45,18 @@ beforeEach(async () => {
     .post('/api/admin/auth/login')
     .send({ email: 'admin@mealorders.com', password: 'AdminPassword123!' });
   adminToken = loginRes.body.token;
+
+  // Register Customer
+  const regRes = await request(app)
+    .post('/api/customer/auth/register')
+    .set('X-Forwarded-For', '10.1.0.1')
+    .send({
+      email: 'ahmad@example.com',
+      username: 'Ahmad Rami',
+      phone: '+972591234567',
+      password: 'CustomerPass123!'
+    });
+  customerToken = regRes.body.token;
 
   // Seed Available Meal (30.00 ILS)
   const meal1 = await Meal.create({
@@ -87,8 +102,8 @@ describe('Order Creation & Business Rules', () => {
   it('creates an order successfully with valid items and matching prices', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
-        customer: { name: 'Ahmad Rami', phone: '+972591234567' },
         items: [
           {
             mealId: availableMealId,
@@ -109,8 +124,8 @@ describe('Order Creation & Business Rules', () => {
   it('rejects order with PRICE_MISMATCH if customer reviewed price differs from DB price', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
-        customer: { name: 'Ahmad Rami', phone: '+972591234567' },
         items: [
           {
             mealId: availableMealId,
@@ -129,8 +144,8 @@ describe('Order Creation & Business Rules', () => {
   it('rejects order with MEAL_UNAVAILABLE if meal is not available', async () => {
     const res = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .send({
-        customer: { name: 'Ahmad Rami', phone: '+972591234567' },
         items: [
           {
             mealId: unavailableMealId,
@@ -149,7 +164,6 @@ describe('Order Creation & Business Rules', () => {
   it('handles idempotency: returns existing order on same key & payload, rejects different payload', async () => {
     const idempotencyKey = 'unique-key-12345';
     const payload = {
-      customer: { name: 'Ahmad Rami', phone: '+972591234567' },
       items: [
         {
           mealId: availableMealId,
@@ -163,6 +177,7 @@ describe('Order Creation & Business Rules', () => {
     // First request
     const res1 = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', idempotencyKey)
       .send(payload);
 
@@ -172,6 +187,7 @@ describe('Order Creation & Business Rules', () => {
     // Retry request with same key and same payload
     const res2 = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', idempotencyKey)
       .send(payload);
 
@@ -182,6 +198,7 @@ describe('Order Creation & Business Rules', () => {
     // Reuse same key with different payload
     const res3 = await request(app)
       .post('/api/orders')
+      .set('Authorization', `Bearer ${customerToken}`)
       .set('Idempotency-Key', idempotencyKey)
       .send({
         ...payload,
