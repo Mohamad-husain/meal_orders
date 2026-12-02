@@ -252,11 +252,7 @@ export const OverviewPage: React.FC = () => {
       ) : data?.today ? (
         (() => {
           const storeCurr = (data.today.currency || data.currency || 'KWD').toUpperCase();
-          const revenueEntries = Object.entries(data.today.revenueByCurrency || {}).sort(([a], [b]) => {
-            if (a === storeCurr) return -1;
-            if (b === storeCurr) return 1;
-            return a.localeCompare(b);
-          });
+          const storeRevenue = data.today.revenueByCurrency?.[storeCurr]?.total ?? data.today.revenue ?? 0;
 
           return (
             <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))' }}>
@@ -269,38 +265,9 @@ export const OverviewPage: React.FC = () => {
                   </div>
                 </div>
 
-                {revenueEntries.length === 0 ? (
-                  <div className="stat-value-large" dir="ltr">
-                    {formatCurrencyWithCode(0, storeCurr)}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '6px' }}>
-                    <div className="stat-value-large" dir="ltr" style={{ marginBottom: 0 }}>
-                      {formatCurrencyWithCode(revenueEntries[0][1].total, revenueEntries[0][0])}
-                    </div>
-                    {revenueEntries.length > 1 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '4px' }}>
-                        {revenueEntries.slice(1).map(([curr, val]) => (
-                          <span
-                            key={curr}
-                            dir="ltr"
-                            style={{
-                              fontSize: '0.95rem',
-                              fontWeight: 700,
-                              color: 'var(--text-main)',
-                              background: 'var(--bg-main)',
-                              border: '1px solid var(--border)',
-                              padding: '2px 8px',
-                              borderRadius: '6px'
-                            }}
-                          >
-                            {formatCurrencyWithCode(val.total, curr)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div className="stat-value-large" dir="ltr">
+                  {formatCurrencyWithCode(storeRevenue, storeCurr)}
+                </div>
 
                 <div className="stat-card-footer">
                   <span className="stat-sub">{t('overview.todayRevenueSubtitle')}</span>
@@ -446,15 +413,6 @@ export const OverviewPage: React.FC = () => {
                 {t('overview.avgCompletedOrderValue')}:{' '}
                 <span dir="ltr">{formatMetricCurrency(data.metrics.avgCompletedOrderValue)}</span>
               </span>
-              {data.metrics.totalsByCurrency && Object.keys(data.metrics.totalsByCurrency).length > 1 && (
-                <div className="currency-breakdown-sub" style={{ marginTop: '6px', fontSize: '0.75rem', opacity: 0.9, display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                  {Object.entries(data.metrics.totalsByCurrency).map(([curr, val]) => (
-                    <span key={curr} dir="ltr">
-                      {formatCurrencyWithCode(val.total, curr)} ({val.count})
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
 
