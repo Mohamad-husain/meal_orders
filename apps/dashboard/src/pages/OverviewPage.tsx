@@ -438,17 +438,18 @@ export const OverviewPage: React.FC = () => {
                 <Coins size={20} />
               </div>
             </div>
-            <div className="stat-value-large">
+            <div className="stat-value-large" dir="ltr">
               {formatMetricCurrency(data.metrics.completedOrdersValue)}
             </div>
             <div className="stat-card-footer">
               <span className="stat-sub">
-                {t('overview.avgCompletedOrderValue')}: {formatMetricCurrency(data.metrics.avgCompletedOrderValue)}
+                {t('overview.avgCompletedOrderValue')}:{' '}
+                <span dir="ltr">{formatMetricCurrency(data.metrics.avgCompletedOrderValue)}</span>
               </span>
               {data.metrics.totalsByCurrency && Object.keys(data.metrics.totalsByCurrency).length > 1 && (
-                <div className="currency-breakdown-sub" style={{ marginTop: '4px', fontSize: '0.75rem', opacity: 0.85 }}>
+                <div className="currency-breakdown-sub" style={{ marginTop: '6px', fontSize: '0.75rem', opacity: 0.9, display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
                   {Object.entries(data.metrics.totalsByCurrency).map(([curr, val]) => (
-                    <span key={curr} style={{ marginInlineEnd: '8px' }}>
+                    <span key={curr} dir="ltr">
                       {formatCurrencyWithCode(val.total, curr)} ({val.count})
                     </span>
                   ))}
@@ -746,7 +747,7 @@ export const OverviewPage: React.FC = () => {
                           <span className="qty-pill">{meal.totalQuantity}</span>
                         </td>
                         <td style={{ textAlign: isRtl ? 'left' : 'right' }}>
-                          <span className="sales-value-cell">
+                          <span className="sales-value-cell" dir="ltr">
                             {formatMetricCurrency(meal.totalSales)}
                           </span>
                         </td>
@@ -797,7 +798,7 @@ export const OverviewPage: React.FC = () => {
                       </div>
                     </div>
                     <div className="recent-order-price">
-                      <span className="order-total">{formatCurrencyWithCode(order.total, order.currency || 'EGP')}</span>
+                      <span className="order-total" dir="ltr">{formatCurrencyWithCode(order.total, order.currency || 'EGP')}</span>
                       <span className="order-items-count">
                         {order.itemCount} {t('orders.items')}
                       </span>
