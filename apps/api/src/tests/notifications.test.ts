@@ -174,7 +174,7 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
     expect(listAfterRetry.body.notifications[0].isRead).toBe(true);
   });
 
-  it('triggers customer notifications on order status transitions and isolates guest access', async () => {
+  it('does not trigger customer notifications on order status transitions while preserving guest isolation and hiding status', async () => {
     // 1. Customer 1 places order
     const orderRes = await request(app)
       .post('/api/orders')
@@ -184,6 +184,7 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
         items: [{ mealId, quantity: 1, reviewedPrice: 30.0 }]
       });
     const orderNumber = orderRes.body.orderNumber;
+    expect(orderRes.body.status).toBeUndefined();
 
     // Initially customer has 0 status notifications
     const custNotifInitial = await request(app)
@@ -191,69 +192,49 @@ describe('In-App Notifications: End-to-End Workflow & Security', () => {
       .set('x-guest-token', guestToken1);
     expect(custNotifInitial.body.notifications).toHaveLength(0);
 
-    // 2. Admin advances status: NEW -> PREPARING
+    // 2. Admin advances status: NEW -> PREPARING -> READY
     const prepRes = await request(app)
       .patch(`/api/admin/orders/${orderNumber}/status`)
       .set('Authorization', `Bearer ${admin1Token}`)
       .send({ status: 'PREPARING', expectedStatus: 'NEW' });
     expect(prepRes.status).toBe(200);
+    expect(prepRes.body.order.status).toBe('PREPARING');
 
-    // Customer 1 now has 1 notification (PREPARING)
-    const custNotif1 = await request(app)
+    const readyRes = await request(app)
+      .patch(`/api/admin/orders/${orderNumber}/status`)
+      .set('Authorization', `Bearer ${admin1Token}`)
+      .send({ status: 'READY', expectedStatus: 'PREPARING' });
+    expect(readyRes.status).toBe(200);
+    expect(readyRes.body.order.status).toBe('READY');
+
+    // Customer 1 receives NO status-change notifications
+    const custNotifAfter = await request(app)
       .get('/api/customer/notifications')
       .set('x-guest-token', guestToken1);
-    expect(custNotif1.body.notifications).toHaveLength(1);
-    expect(custNotif1.body.notifications[0].targetStatus).toBe('PREPARING');
-    expect(custNotif1.body.unreadCount).toBe(1);
+    expect(custNotifAfter.body.notifications).toHaveLength(0);
+    expect(custNotifAfter.body.unreadCount).toBe(0);
 
-    // 3. Customer 1 marks it as read
-    const custNotifId = custNotif1.body.notifications[0]._id;
-    await request(app)
-      .patch(`/api/customer/notifications/${custNotifId}/read`)
-      .set('x-guest-token', guestToken1);
-
-    const custNotif1Read = await request(app)
-      .get('/api/customer/notifications-unread-count')
-      .set('x-guest-token', guestToken1);
-    // (Check via /api/customer/notifications/unread-count)
     const countCheck = await request(app)
       .get('/api/customer/notifications/unread-count')
       .set('x-guest-token', guestToken1);
     expect(countCheck.body.unreadCount).toBe(0);
 
-    // 4. Admin advances status: PREPARING -> READY
-    await request(app)
-      .patch(`/api/admin/orders/${orderNumber}/status`)
-      .set('Authorization', `Bearer ${admin1Token}`)
-      .send({ status: 'READY', expectedStatus: 'PREPARING' });
+    const guestDbNotifs = await Notification.find({ recipientType: 'GUEST' });
+    expect(guestDbNotifs).toHaveLength(0);
 
-    // Customer 1 now has 2 notifications, unreadCount = 1
-    const custNotif2 = await request(app)
-      .get('/api/customer/notifications')
-      .set('x-guest-token', guestToken1);
-    expect(custNotif2.body.notifications).toHaveLength(2);
-    expect(custNotif2.body.unreadCount).toBe(1);
-
-    // 5. GUEST ISOLATION SECURITY CHECK: Customer 2 cannot see Customer 1's notifications!
-    const cust2Notifs = await request(app)
-      .get('/api/customer/notifications')
-      .set('x-guest-token', guestToken2);
-    expect(cust2Notifs.body.notifications).toHaveLength(0);
-    expect(cust2Notifs.body.unreadCount).toBe(0);
-
-    // Customer 2 cannot view Customer 1's protected order details!
+    // 3. GUEST ISOLATION SECURITY CHECK: Customer 2 cannot view Customer 1's order details
     const cust2OrderAttempt = await request(app)
       .get(`/api/customer/orders/${orderNumber}`)
       .set('x-guest-token', guestToken2);
     expect(cust2OrderAttempt.status).toBe(403);
 
-    // Customer 1 CAN view their own protected order details!
+    // Customer 1 CAN view their own protected order details, without status exposed
     const cust1OrderView = await request(app)
       .get(`/api/customer/orders/${orderNumber}`)
       .set('x-guest-token', guestToken1);
     expect(cust1OrderView.status).toBe(200);
     expect(cust1OrderView.body.order.orderNumber).toBe(orderNumber);
-    expect(cust1OrderView.body.order.status).toBe('READY');
+    expect(cust1OrderView.body.order.status).toBeUndefined();
   });
 
   it('marks all notifications read up to before date', async () => {

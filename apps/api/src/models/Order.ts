@@ -28,6 +28,7 @@ export interface IOrderDoc extends Document {
   idempotencyKey?: string;
   idempotencyHash?: string;
   guestTokenHash?: string;
+  customerId?: mongoose.Types.ObjectId;
   planId?: mongoose.Types.ObjectId;
   planNumber?: string;
   pickupDate?: string;
@@ -128,6 +129,12 @@ const orderSchema = new Schema<IOrderDoc>(
       sparse: true,
       index: true
     },
+    customerId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Customer',
+      sparse: true,
+      index: true
+    },
     planId: {
       type: Schema.Types.ObjectId,
       ref: 'WeeklyPlan',
@@ -162,5 +169,6 @@ const orderSchema = new Schema<IOrderDoc>(
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ createdAt: -1, status: 1 });
 orderSchema.index({ status: 1, createdAt: -1 });
+orderSchema.index({ customerId: 1, createdAt: -1 });
 
 export const Order = mongoose.model<IOrderDoc>('Order', orderSchema);

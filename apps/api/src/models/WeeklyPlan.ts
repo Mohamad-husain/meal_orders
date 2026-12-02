@@ -14,6 +14,7 @@ export interface IWeeklyPlanDay {
 export interface IWeeklyPlanDoc extends Document {
   planNumber: string;
   guestTokenHash?: string;
+  customerId?: mongoose.Types.ObjectId;
   customer: {
     name: string;
     phone: string;
@@ -58,6 +59,12 @@ const weeklyPlanSchema = new Schema<IWeeklyPlanDoc>(
     },
     guestTokenHash: {
       type: String,
+      sparse: true,
+      index: true
+    },
+    customerId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Customer',
       sparse: true,
       index: true
     },

@@ -1,3 +1,5 @@
+import { ENV } from '../config/env.js';
+
 export interface TimezoneRange {
   startDate: Date;
   endDate: Date;
@@ -61,7 +63,7 @@ export function calculateDateRange(
   period: string = 'today',
   customStart?: string,
   customEnd?: string,
-  timezone: string = 'Asia/Jerusalem'
+  timezone: string = ENV.APP_TIMEZONE
 ): TimezoneRange {
   const now = new Date();
   const todayStr = getDateStringInTimezone(now, timezone);

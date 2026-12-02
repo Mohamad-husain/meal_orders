@@ -122,7 +122,7 @@ describe('Full End-to-End Meal Orders Journey', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.orderNumber).toMatch(/^MO-\d+-\d+$/);
     expect(res.body.total).toBe(97.0); // 48.50 * 2 = 97.00
-    expect(res.body.status).toBe('NEW');
+    expect(res.body.status).toBeUndefined();
 
     createdOrderNumber = res.body.orderNumber;
   });

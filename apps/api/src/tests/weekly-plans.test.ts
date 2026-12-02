@@ -125,12 +125,13 @@ describe('Weekly Order Plans API', () => {
     expect(res.body.plan.total).toBe(255);
     expect(res.body.plan.days.length).toBe(3);
 
-    // Verify daily orders
+    // Verify daily orders (status hidden from customer response)
     expect(res.body.orders.length).toBe(3);
+    expect(res.body.plan.status).toBeUndefined();
     for (const order of res.body.orders) {
       expect(order.isScheduled).toBe(true);
       expect(order.currency).toBe('EGP');
-      expect(order.status).toBe('NEW');
+      expect(order.status).toBeUndefined();
       expect(order.planNumber).toBe(res.body.plan.planNumber);
       expect(order.planId).toBe(res.body.plan._id);
     }
@@ -287,7 +288,7 @@ describe('Weekly Order Plans API', () => {
     expect(await Notification.countDocuments()).toBe(1);
   });
 
-  it('updates a scheduled day order status and notifies customer with pickupDate', async () => {
+  it('updates a scheduled day order status in admin/DB without sending customer notifications', async () => {
     const day1 = getFutureDate(1);
     const day2 = getFutureDate(2);
 
@@ -315,14 +316,11 @@ describe('Weekly Order Plans API', () => {
     expect(updateRes.status).toBe(200);
     expect(updateRes.body.order.status).toBe('PREPARING');
 
-    // Verify customer notification created with pickupDate
+    // Verify NO customer status-change notification is created
     const customerNotifs = await Notification.find({ recipientType: 'GUEST' });
-    expect(customerNotifs.length).toBe(1);
-    expect(customerNotifs[0].targetStatus).toBe('PREPARING');
-    expect(customerNotifs[0].pickupDate).toBe(day1);
-    expect(customerNotifs[0].planNumber).toBe(planRes.body.plan.planNumber);
+    expect(customerNotifs.length).toBe(0);
 
-    // Verify WeeklyPlan day status is synchronized
+    // Verify WeeklyPlan day status is synchronized internally for admin
     const updatedPlan = await WeeklyPlan.findById(planRes.body.plan._id);
     const updatedDay1 = updatedPlan?.days.find((d) => d.pickupDate === day1);
     expect(updatedDay1?.status).toBe('PREPARING');

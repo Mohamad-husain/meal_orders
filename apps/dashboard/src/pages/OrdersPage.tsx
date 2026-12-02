@@ -12,13 +12,11 @@ import {
   User,
   Phone,
   Calendar,
-  CalendarDays,
-  Clock,
-  Layers,
-  CheckCircle,
-  FileText
+  FileSpreadsheet,
+  Download,
+  AlertCircle
 } from 'lucide-react';
-import { apiRequest } from '../api/client.js';
+import { apiRequest, downloadAdminFile } from '../api/client.js';
 import { useLanguage } from '../context/LanguageContext.js';
 
 interface OrderSummary {
@@ -100,7 +98,25 @@ export const OrdersPage: React.FC = () => {
   const [cancelLoading, setCancelLoading] = useState<boolean>(false);
   const [conflictError, setConflictError] = useState<string | null>(null);
 
+  // Excel export modal state
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [exportPeriod, setExportPeriod] = useState<'today' | 'last7days' | 'last30days' | 'custom'>('today');
+  const [exportStartDate, setExportStartDate] = useState<string>('');
+  const [exportEndDate, setExportEndDate] = useState<string>('');
+  const [applyExportFilters, setApplyExportFilters] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [appTimezone, setAppTimezone] = useState<string>('Asia/Jerusalem');
+
   const intervalRef = useRef<any>(null);
+
+  useEffect(() => {
+    apiRequest<{ timezone?: string }>('/api/health')
+      .then((res) => {
+        if (res?.timezone) setAppTimezone(res.timezone);
+      })
+      .catch(() => {});
+  }, []);
 
   // Sync state from URL params if they change externally
   useEffect(() => {
@@ -298,7 +314,20 @@ export const OrdersPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="header-actions-group" style={{ display: 'flex', gap: '8px' }}>
+        <div className="header-actions-group" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            onClick={() => {
+              setExportError(null);
+              setShowExportModal(true);
+            }}
+            title={t('orders.exportBtn')}
+          >
+            <FileSpreadsheet size={16} />
+            <span>{t('orders.exportBtn')}</span>
+          </button>
+
           <button
             type="button"
             className="btn btn-primary btn-icon"
@@ -885,6 +914,263 @@ export const OrdersPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Excel Export Modal */}
+      {showExportModal && (() => {
+        const formatTzDate = (date: Date) =>
+          new Intl.DateTimeFormat('en-CA', {
+            timeZone: appTimezone,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+          }).format(date);
+
+        const now = new Date();
+        const todayTz = formatTzDate(now);
+        const daysAgoTz = (days: number) => formatTzDate(new Date(now.getTime() - days * 24 * 60 * 60 * 1000));
+
+        const selectedSummary =
+          exportPeriod === 'today'
+            ? `${t('orders.exportToday')} (${todayTz})`
+            : exportPeriod === 'last7days'
+            ? `${t('orders.exportLast7Days')} (${daysAgoTz(6)} → ${todayTz})`
+            : exportPeriod === 'last30days'
+            ? `${t('orders.exportLast30Days')} (${daysAgoTz(29)} → ${todayTz})`
+            : exportStartDate && exportEndDate
+            ? `${t('orders.exportCustom')} (${exportStartDate} → ${exportEndDate})`
+            : t('orders.exportCustom');
+
+        const activeFilterParts: string[] = [];
+        if (statusFilter !== 'ALL') activeFilterParts.push(`${t('orders.status')}: ${t(`status.${statusFilter}` as any)}`);
+        if (typeFilter !== 'ALL') {
+          activeFilterParts.push(
+            typeFilter === 'INSTANT' ? t('orders.typeInstant') : t('orders.typeScheduled')
+          );
+        }
+        if (pickupFilter !== 'ALL') {
+          activeFilterParts.push(
+            `${t('orders.pickupDate')}: ${pickupFilter === 'TODAY' ? t('orders.pickupToday') : t('orders.pickupUpcoming')}`
+          );
+        }
+        if (searchTerm.trim()) activeFilterParts.push(`"${searchTerm.trim()}"`);
+
+        const handleExportSubmit = async () => {
+          setExportError(null);
+          if (exportPeriod === 'custom') {
+            if (!exportStartDate || !exportEndDate || exportEndDate < exportStartDate) {
+              setExportError(t('orders.exportInvalidCustom'));
+              return;
+            }
+          }
+
+          try {
+            setExporting(true);
+            const params = new URLSearchParams();
+            params.append('period', exportPeriod);
+            params.append('locale', locale);
+            params.append('timezone', appTimezone);
+            if (exportPeriod === 'custom') {
+              params.append('startDate', exportStartDate);
+              params.append('endDate', exportEndDate);
+            }
+            if (applyExportFilters) {
+              if (statusFilter !== 'ALL') params.append('status', statusFilter);
+              if (typeFilter !== 'ALL') params.append('type', typeFilter.toLowerCase());
+              if (pickupFilter !== 'ALL') params.append('pickupDateFilter', pickupFilter.toLowerCase());
+              if (searchTerm.trim()) params.append('search', searchTerm.trim());
+            }
+
+            await downloadAdminFile(
+              `/api/admin/orders/export?${params.toString()}`,
+              `orders-export-${exportPeriod}-${todayTz}.xlsx`
+            );
+            setShowExportModal(false);
+          } catch (err: any) {
+            if (err.code === 'NO_ORDERS_FOUND') {
+              setExportError(t('orders.exportEmptyError'));
+            } else if (err.code === 'VALIDATION_ERROR') {
+              setExportError(err.message || t('orders.exportInvalidCustom'));
+            } else {
+              setExportError(err.message || t('orders.exportGenericError'));
+            }
+          } finally {
+            setExporting(false);
+          }
+        };
+
+        return (
+          <div className="modal-backdrop" role="dialog" aria-modal="true">
+            <div className="modal-box modal-box-wide" style={{ maxWidth: '560px', width: '94%' }}>
+              <div className="modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FileSpreadsheet size={22} className="text-primary" />
+                  <h2 className="modal-title">{t('orders.exportTitle')}</h2>
+                </div>
+                <button
+                  type="button"
+                  className="modal-close-icon-btn"
+                  onClick={() => setShowExportModal(false)}
+                  disabled={exporting}
+                  aria-label={t('common.close')}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <p className="modal-message" style={{ marginBottom: '14px' }}>
+                {t('orders.exportSubtitle')}
+              </p>
+
+              {/* Period Buttons */}
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ display: 'block', fontSize: '0.85rem', fontWeight: 700, marginBottom: '8px' }}>
+                  {t('orders.exportPeriodLabel')}
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '8px' }}>
+                  {(
+                    [
+                      { key: 'today', label: t('orders.exportToday') },
+                      { key: 'last7days', label: t('orders.exportLast7Days') },
+                      { key: 'last30days', label: t('orders.exportLast30Days') },
+                      { key: 'custom', label: t('orders.exportCustom') }
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={`btn btn-sm ${exportPeriod === opt.key ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => {
+                        setExportPeriod(opt.key);
+                        setExportError(null);
+                      }}
+                      disabled={exporting}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Custom Date Range Inputs */}
+              {exportPeriod === 'custom' && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '14px' }}>
+                  <div className="date-input-wrap" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <span className="date-label">{t('orders.exportStartDate')}</span>
+                    <input
+                      type="date"
+                      value={exportStartDate}
+                      onChange={(e) => {
+                        setExportStartDate(e.target.value);
+                        setExportError(null);
+                      }}
+                      disabled={exporting}
+                    />
+                  </div>
+                  <div className="date-input-wrap" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <span className="date-label">{t('orders.exportEndDate')}</span>
+                    <input
+                      type="date"
+                      value={exportEndDate}
+                      onChange={(e) => {
+                        setExportEndDate(e.target.value);
+                        setExportError(null);
+                      }}
+                      disabled={exporting}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Selected Period Summary & Timezone Info */}
+              <div className="modal-order-summary" style={{ marginBottom: '14px', gap: '6px' }}>
+                <div>
+                  <span>{t('orders.exportSelectedSummary')}: </span>
+                  <strong dir="auto">{selectedSummary}</strong>
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  {t('orders.exportTimezoneNote').replace('{{timezone}}', appTimezone)}
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  {t('orders.exportAllPagesNote')}
+                </div>
+              </div>
+
+              {/* Active Table Filters Notice */}
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius)',
+                  border: '1px solid var(--border)',
+                  background: '#fafaf9',
+                  marginBottom: '14px',
+                  fontSize: '0.83rem'
+                }}
+              >
+                <div style={{ fontWeight: 700, marginBottom: '4px' }}>{t('orders.exportFiltersTitle')}</div>
+                {activeFilterParts.length === 0 ? (
+                  <p style={{ color: 'var(--text-muted)' }}>{t('orders.exportFiltersNone')}</p>
+                ) : (
+                  <>
+                    <p style={{ color: 'var(--text-main)', marginBottom: '6px' }}>
+                      {activeFilterParts.join(' • ')}
+                    </p>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
+                      <input
+                        type="checkbox"
+                        checked={applyExportFilters}
+                        onChange={(e) => setApplyExportFilters(e.target.checked)}
+                        disabled={exporting}
+                      />
+                      <span>{t('orders.exportApplyFilters')}</span>
+                    </label>
+                    {!applyExportFilters && (
+                      <p style={{ color: 'var(--text-muted)', marginTop: '4px', fontSize: '0.78rem' }}>
+                        {t('orders.exportFiltersSkipped')}
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {exportError && (
+                <div className="alert-banner alert-error" role="alert" style={{ marginBottom: '14px' }}>
+                  <AlertCircle size={18} />
+                  <span>{exportError}</span>
+                </div>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setShowExportModal(false)}
+                  disabled={exporting}
+                >
+                  {t('common.close')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-icon"
+                  onClick={handleExportSubmit}
+                  disabled={exporting}
+                >
+                  {exporting ? (
+                    <>
+                      <RefreshCw size={16} className="icon-spin" />
+                      <span>{t('orders.exportDownloading')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download size={16} />
+                      <span>{t('orders.exportDownloadBtn')}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

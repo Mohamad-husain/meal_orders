@@ -13,6 +13,17 @@ if (NODE_ENV === 'production' && !JWT_SECRET) {
 
 const configuredBaseUrl = process.env.BASE_URL?.trim().replace(/\/+$/, '');
 
+function resolveAppTimezone(raw?: string): string {
+  const candidate = raw?.trim();
+  if (!candidate) return 'Asia/Jerusalem';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'Asia/Jerusalem';
+  }
+}
+
 export const ENV = {
   PORT: parseInt(process.env.PORT || '5000', 10),
   NODE_ENV,
@@ -21,6 +32,7 @@ export const ENV = {
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   COOKIE_NAME: 'admin_token',
   CURRENCY: process.env.CURRENCY || 'EGP',
+  APP_TIMEZONE: resolveAppTimezone(process.env.APP_TIMEZONE || process.env.TIMEZONE),
   UPLOAD_DIR: process.env.UPLOAD_DIR || path.resolve(process.cwd(), 'uploads'),
   // Base URL is crucial so mobile devices on LAN can resolve images
   BASE_URL: configuredBaseUrl || 'http://localhost:5000',

@@ -3,15 +3,23 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import path from 'path';
 import { ENV } from './config/env.js';
-import { requireAdmin } from './middleware/auth.js';
+import { requireAdmin, requireCustomer, optionalCustomer } from './middleware/auth.js';
 import { uploadMealImage } from './middleware/upload.js';
 import { loginLimiter, orderLimiter } from './middleware/rateLimiter.js';
 import * as authController from './controllers/adminAuthController.js';
+import * as customerAuthController from './controllers/customerAuthController.js';
+import * as adminUsersController from './controllers/adminUsersController.js';
 import * as mealController from './controllers/mealController.js';
 import * as orderController from './controllers/orderController.js';
 import * as analyticsController from './controllers/analyticsController.js';
 import * as notificationController from './controllers/notificationController.js';
 import * as planController from './controllers/planController.js';
+
+const asyncHandler =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
 
 export const app = express();
 
@@ -72,7 +80,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    currency: ENV.CURRENCY
+    currency: ENV.CURRENCY,
+    timezone: ENV.APP_TIMEZONE
   });
 });
 
@@ -88,13 +97,20 @@ app.get('/api/users', (_req: Request, res: Response) => {
 app.get('/api/meals', mealController.getPublicMeals);
 app.get('/api/meals/:id', mealController.getPublicMealById);
 
-// Public Orders (Rate-limited)
-app.post('/api/orders', orderLimiter, orderController.createOrder);
+// Customer Auth
+app.post('/api/customer/auth/register', loginLimiter, asyncHandler(customerAuthController.register));
+app.post('/api/customer/auth/login', loginLimiter, asyncHandler(customerAuthController.login));
+app.post('/api/customer/auth/logout', asyncHandler(customerAuthController.logout));
+app.get('/api/customer/auth/me', requireCustomer, asyncHandler(customerAuthController.getMe));
 
-// Weekly Plans (Rate-limited creation, public/guest access)
-app.post('/api/plans', orderLimiter, planController.createWeeklyPlan);
-app.get('/api/customer/plans', planController.getCustomerPlans);
-app.get('/api/customer/plans/:id', planController.getCustomerPlanById);
+// Public/Customer Orders (Rate-limited; supports authenticated customer or guest)
+app.post('/api/orders', orderLimiter, optionalCustomer, asyncHandler(orderController.createOrder));
+app.get('/api/customer/orders', requireCustomer, asyncHandler(customerAuthController.getMyOrders));
+
+// Weekly Plans (Rate-limited creation; supports authenticated customer or guest)
+app.post('/api/plans', orderLimiter, optionalCustomer, asyncHandler(planController.createWeeklyPlan));
+app.get('/api/customer/plans', optionalCustomer, asyncHandler(planController.getCustomerPlans));
+app.get('/api/customer/plans/:id', optionalCustomer, asyncHandler(planController.getCustomerPlanById));
 
 // Admin Auth (Rate-limited login)
 app.post('/api/admin/auth/login', loginLimiter, authController.login);
@@ -116,10 +132,16 @@ app.patch(
   mealController.updateAdminMeal
 );
 
-// Admin Orders (Protected)
+// Admin Orders (Protected) - /export must precede /:id
+app.get('/api/admin/orders/export', requireAdmin, asyncHandler(orderController.exportAdminOrders));
 app.get('/api/admin/orders', requireAdmin, orderController.getAdminOrders);
 app.get('/api/admin/orders/:id', requireAdmin, orderController.getAdminOrderById);
 app.patch('/api/admin/orders/:id/status', requireAdmin, orderController.updateOrderStatus);
+
+// Admin Users Management (Protected)
+app.get('/api/admin/users', requireAdmin, asyncHandler(adminUsersController.getAdminUsers));
+app.get('/api/admin/users/:id', requireAdmin, asyncHandler(adminUsersController.getAdminUserById));
+app.patch('/api/admin/users/:id/status', requireAdmin, asyncHandler(adminUsersController.updateAdminUserStatus));
 
 // Admin Weekly Plans (Protected)
 app.get('/api/admin/plans', requireAdmin, planController.getAdminPlans);
@@ -134,12 +156,12 @@ app.get('/api/admin/notifications/unread-count', requireAdmin, notificationContr
 app.patch('/api/admin/notifications/:id/read', requireAdmin, notificationController.markAdminNotificationRead);
 app.post('/api/admin/notifications/mark-all-read', requireAdmin, notificationController.markAllAdminNotificationsRead);
 
-// Customer Notifications & Protected Order Details (Protected by X-Guest-Token)
+// Customer Notifications & Protected Order Details
 app.get('/api/customer/notifications', notificationController.getCustomerNotifications);
 app.get('/api/customer/notifications/unread-count', notificationController.getCustomerUnreadCount);
 app.patch('/api/customer/notifications/:id/read', notificationController.markCustomerNotificationRead);
 app.post('/api/customer/notifications/mark-all-read', notificationController.markAllCustomerNotificationsRead);
-app.get('/api/customer/orders/:id', notificationController.getCustomerOrderDetails);
+app.get('/api/customer/orders/:id', optionalCustomer, asyncHandler(notificationController.getCustomerOrderDetails));
 
 // Global Error Handler
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

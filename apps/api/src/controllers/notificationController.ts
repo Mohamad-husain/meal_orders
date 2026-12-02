@@ -4,6 +4,8 @@ import { Notification } from '../models/Notification.js';
 import { Order } from '../models/Order.js';
 import { hashGuestToken } from '../utils/guestToken.js';
 import { logSafeError } from '../utils/safeLogger.js';
+import { AuthRequest } from '../types/index.js';
+import { toCustomerOrderDTO } from '../utils/customerDto.js';
 
 // ============================================================================
 // ADMIN NOTIFICATIONS
@@ -203,7 +205,8 @@ export async function getCustomerNotifications(req: Request, res: Response): Pro
 
     const filter: any = {
       recipientType: 'GUEST',
-      recipientHash: guestHash
+      recipientHash: guestHash,
+      type: { $ne: 'ORDER_STATUS_CHANGED' }
     };
 
     if (status === 'unread') {
@@ -219,6 +222,7 @@ export async function getCustomerNotifications(req: Request, res: Response): Pro
       Notification.countDocuments({
         recipientType: 'GUEST',
         recipientHash: guestHash,
+        type: { $ne: 'ORDER_STATUS_CHANGED' },
         isRead: false
       }),
       Notification.find(filter)
@@ -279,6 +283,7 @@ export async function getCustomerUnreadCount(req: Request, res: Response): Promi
     const unreadCount = await Notification.countDocuments({
       recipientType: 'GUEST',
       recipientHash: guestHash,
+      type: { $ne: 'ORDER_STATUS_CHANGED' },
       isRead: false
     });
 
@@ -364,15 +369,19 @@ export async function markAllCustomerNotificationsRead(req: Request, res: Respon
   }
 }
 
-// Protected Customer Order Details
-export async function getCustomerOrderDetails(req: Request, res: Response): Promise<void> {
+// Protected Customer Order Details (Authenticated Customer or Guest Token)
+export async function getCustomerOrderDetails(req: AuthRequest, res: Response): Promise<void> {
   try {
     const rawToken = req.headers['x-guest-token'] as string;
-    if (!rawToken || typeof rawToken !== 'string' || !rawToken.trim()) {
+    const guestHash = rawToken && typeof rawToken === 'string' && rawToken.trim()
+      ? hashGuestToken(rawToken)
+      : '';
+
+    if (!req.customer && !guestHash) {
       res.status(401).json({
         success: false,
         code: 'MISSING_GUEST_TOKEN',
-        message: 'Guest token required to view order details'
+        message: 'Authentication or guest token required to view order details'
       });
       return;
     }
@@ -390,8 +399,11 @@ export async function getCustomerOrderDetails(req: Request, res: Response): Prom
       return;
     }
 
-    const guestHash = hashGuestToken(rawToken);
-    if (!order.guestTokenHash || order.guestTokenHash !== guestHash) {
+    const hasAccess = order.customerId
+      ? req.customer?.id === String(order.customerId)
+      : Boolean(guestHash && order.guestTokenHash && order.guestTokenHash === guestHash);
+
+    if (!hasAccess) {
       res.status(403).json({
         success: false,
         code: 'ORDER_ACCESS_DENIED',
@@ -402,18 +414,7 @@ export async function getCustomerOrderDetails(req: Request, res: Response): Prom
 
     res.json({
       success: true,
-      order: {
-        _id: order._id,
-        orderNumber: order.orderNumber,
-        status: order.status,
-        customer: order.customer,
-        items: order.items,
-        total: order.total,
-        currency: order.currency,
-        notes: order.notes,
-        createdAt: order.createdAt,
-        updatedAt: order.updatedAt
-      }
+      order: toCustomerOrderDTO(order)
     });
   } catch (error: any) {
     res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });

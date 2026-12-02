@@ -9,10 +9,12 @@ import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber, generatePlanNumber } from '../utils/idempotency.js';
 import { isValidDateString, isDateInPast, getDaysDiff } from '../utils/dateUtils.js';
 import { logSafeError } from '../utils/safeLogger.js';
+import { AuthRequest } from '../types/index.js';
+import { toCustomerOrderDTO, toCustomerPlanDTO } from '../utils/customerDto.js';
 
 const PHONE_REGEX = /^[+]?[\d\s-]{7,15}$/;
 
-export async function createWeeklyPlan(req: Request, res: Response): Promise<void> {
+export async function createWeeklyPlan(req: AuthRequest, res: Response): Promise<void> {
   const { customer, startDate, endDate, days, idempotencyKey: bodyKey } = req.body;
   const headerKey = req.header('Idempotency-Key');
   const idempotencyKey = (headerKey || bodyKey || '').trim();
@@ -190,12 +192,14 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
     }
   }
 
-  // Guest token hash
+  // Guest token hash & optional authenticated customerId
   const rawToken = req.headers['x-guest-token'] as string;
   const guestTokenHash = rawToken && rawToken.trim() ? hashGuestToken(rawToken.trim()) : undefined;
+  const customerId = req.customer?.id ? new mongoose.Types.ObjectId(req.customer.id) : undefined;
 
   // Normalized payload for idempotency
   const normalizedPayload = {
+    customerId: req.customer?.id || '',
     customer: { name, phone },
     startDate,
     endDate,
@@ -220,8 +224,8 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
         const existingOrders = await Order.find({ planId: existing._id }).sort({ pickupDate: 1 });
         res.status(200).json({
           success: true,
-          plan: existing,
-          orders: existingOrders,
+          plan: toCustomerPlanDTO(existing),
+          orders: existingOrders.map(toCustomerOrderDTO),
           idempotentReplay: true
         });
         return;
@@ -368,6 +372,7 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
         notes: prep.notes || '',
         status: 'NEW',
         guestTokenHash,
+        customerId,
         planId,
         planNumber,
         pickupDate: prep.pickupDate,
@@ -394,6 +399,7 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
       _id: planId,
       planNumber,
       guestTokenHash,
+      customerId,
       customer: { name, phone },
       startDate,
       endDate,
@@ -434,8 +440,8 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
 
     res.status(201).json({
       success: true,
-      plan,
-      orders: insertedOrders
+      plan: toCustomerPlanDTO(plan),
+      orders: insertedOrders.map(toCustomerOrderDTO)
     });
   } catch (error: any) {
     logSafeError('Error creating weekly plan', error);
@@ -453,39 +459,47 @@ export async function createWeeklyPlan(req: Request, res: Response): Promise<voi
 }
 
 // ============================================================================
-// CUSTOMER (GUEST) WEEKLY PLANS
+// CUSTOMER WEEKLY PLANS (Authenticated Customer or Guest Token)
 // ============================================================================
 
-export async function getCustomerPlans(req: Request, res: Response): Promise<void> {
+export async function getCustomerPlans(req: AuthRequest, res: Response): Promise<void> {
   try {
-    const rawToken = req.headers['x-guest-token'] as string;
-    if (!rawToken || !rawToken.trim()) {
-      res.status(401).json({
-        success: false,
-        code: 'MISSING_GUEST_TOKEN',
-        message: 'Guest token required'
-      });
-      return;
+    let filter: Record<string, any>;
+    if (req.customer) {
+      filter = { customerId: req.customer.id };
+    } else {
+      const rawToken = req.headers['x-guest-token'] as string;
+      if (!rawToken || !rawToken.trim()) {
+        res.status(401).json({
+          success: false,
+          code: 'MISSING_GUEST_TOKEN',
+          message: 'Guest token required'
+        });
+        return;
+      }
+      const guestHash = hashGuestToken(rawToken.trim());
+      filter = { guestTokenHash: guestHash, customerId: { $exists: false } };
     }
 
-    const guestHash = hashGuestToken(rawToken.trim());
-    const plans = await WeeklyPlan.find({ guestTokenHash: guestHash })
+    const plans = await WeeklyPlan.find(filter)
       .sort({ createdAt: -1 })
       .lean();
 
     res.json({
       success: true,
-      plans
+      plans: plans.map(toCustomerPlanDTO)
     });
   } catch (error: any) {
     res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });
   }
 }
 
-export async function getCustomerPlanById(req: Request, res: Response): Promise<void> {
+export async function getCustomerPlanById(req: AuthRequest, res: Response): Promise<void> {
   try {
     const rawToken = req.headers['x-guest-token'] as string;
-    if (!rawToken || !rawToken.trim()) {
+    const guestHash = rawToken && rawToken.trim() ? hashGuestToken(rawToken.trim()) : '';
+
+    if (!req.customer && !guestHash) {
       res.status(401).json({
         success: false,
         code: 'MISSING_GUEST_TOKEN',
@@ -494,7 +508,6 @@ export async function getCustomerPlanById(req: Request, res: Response): Promise<
       return;
     }
 
-    const guestHash = hashGuestToken(rawToken.trim());
     const { id } = req.params;
     const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { planNumber: id };
 
@@ -508,7 +521,11 @@ export async function getCustomerPlanById(req: Request, res: Response): Promise<
       return;
     }
 
-    if (!plan.guestTokenHash || plan.guestTokenHash !== guestHash) {
+    const hasAccess = plan.customerId
+      ? req.customer?.id === String(plan.customerId)
+      : Boolean(guestHash && plan.guestTokenHash && plan.guestTokenHash === guestHash);
+
+    if (!hasAccess) {
       res.status(403).json({
         success: false,
         code: 'PLAN_ACCESS_DENIED',
@@ -521,8 +538,8 @@ export async function getCustomerPlanById(req: Request, res: Response): Promise<
 
     res.json({
       success: true,
-      plan,
-      orders
+      plan: toCustomerPlanDTO(plan),
+      orders: orders.map(toCustomerOrderDTO)
     });
   } catch (error: any) {
     res.status(500).json({ success: false, code: 'SERVER_ERROR', message: error.message });

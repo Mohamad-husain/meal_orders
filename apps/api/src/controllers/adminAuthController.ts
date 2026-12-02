@@ -38,7 +38,7 @@ export async function login(req: Request, res: Response): Promise<void> {
   }
 
   const token = jwt.sign(
-    { id: admin._id.toString(), email: admin.email },
+    { id: admin._id.toString(), email: admin.email, role: 'admin' },
     ENV.JWT_SECRET,
     { expiresIn: '7d' }
   );

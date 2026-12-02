@@ -61,4 +61,10 @@ export interface AuthRequest extends Request {
     id: string;
     email: string;
   };
+  customer?: {
+    id: string;
+    email: string;
+    username: string;
+    phone: string;
+  };
 }

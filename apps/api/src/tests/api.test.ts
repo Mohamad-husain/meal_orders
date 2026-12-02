@@ -103,7 +103,7 @@ describe('Order Creation & Business Rules', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.orderNumber).toBeDefined();
     expect(res.body.total).toBe(60.0);
-    expect(res.body.status).toBe('NEW');
+    expect(res.body.status).toBeUndefined();
   });
 
   it('rejects order with PRICE_MISMATCH if customer reviewed price differs from DB price', async () => {

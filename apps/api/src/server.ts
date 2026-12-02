@@ -1,12 +1,14 @@
 import mongoose from 'mongoose';
 import { app } from './app.js';
 import { ENV } from './config/env.js';
+import { Customer } from './models/Customer.js';
 import { logSafeError } from './utils/safeLogger.js';
 
 async function bootstrap() {
   try {
     console.log('Connecting to MongoDB...');
     await mongoose.connect(ENV.MONGODB_URI);
+    await Customer.createIndexes();
     console.log('MongoDB connected successfully.');
 
     app.listen(ENV.PORT, '0.0.0.0', () => {

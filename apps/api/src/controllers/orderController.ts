@@ -1,15 +1,16 @@
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
+import ExcelJS from 'exceljs';
 import { Order } from '../models/Order.js';
 import { Meal } from '../models/Meal.js';
 import { Notification } from '../models/Notification.js';
 import { hashGuestToken } from '../utils/guestToken.js';
 import { ENV } from '../config/env.js';
-import { OrderStatus, IOrderItem } from '../types/index.js';
+import { AuthRequest, OrderStatus, IOrderItem } from '../types/index.js';
 import { toMajorUnits, toMinorUnits } from '../utils/currency.js';
 import { createPayloadHash, generateOrderNumber } from '../utils/idempotency.js';
-
-import { getJerusalemTodayDateString } from '../utils/dateUtils.js';
+import { calculateDateRange } from '../utils/dateRange.js';
+import { getJerusalemTodayDateString, isValidDateString } from '../utils/dateUtils.js';
 import { logSafeError } from '../utils/safeLogger.js';
 import { WeeklyPlan } from '../models/WeeklyPlan.js';
 
@@ -23,7 +24,7 @@ const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   CANCELLED: []
 };
 
-export async function createOrder(req: Request, res: Response): Promise<void> {
+export async function createOrder(req: AuthRequest, res: Response): Promise<void> {
   const { customer, items, notes, idempotencyKey: bodyKey } = req.body;
   const headerKey = req.header('Idempotency-Key');
   const idempotencyKey = (headerKey || bodyKey || '').trim();
@@ -109,6 +110,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
   let payloadHash = '';
   if (idempotencyKey) {
     payloadHash = createPayloadHash({
+      customerId: req.customer?.id || '',
       customer: { name, phone },
       items: normalizedItems.sort((a, b) => a.mealId.localeCompare(b.mealId)),
       notes: (notes || '').trim()
@@ -123,7 +125,6 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
           orderNumber: existingOrder.orderNumber,
           total: existingOrder.total,
           currency: existingOrder.currency,
-          status: existingOrder.status,
           createdAt: existingOrder.createdAt
         });
         return;
@@ -213,6 +214,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
 
   const rawGuestToken = (req.headers['x-guest-token'] as string) || '';
   const guestTokenHash = rawGuestToken.trim() ? hashGuestToken(rawGuestToken) : undefined;
+  const customerId = req.customer?.id ? new mongoose.Types.ObjectId(req.customer.id) : undefined;
 
   const order = new Order({
     orderNumber: generateOrderNumber(),
@@ -229,6 +231,7 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     idempotencyKey: idempotencyKey || undefined,
     idempotencyHash: payloadHash || undefined,
     guestTokenHash,
+    customerId,
     version: 1
   });
 
@@ -264,7 +267,6 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     orderNumber: order.orderNumber,
     total: order.total,
     currency: order.currency,
-    status: order.status,
     createdAt: order.createdAt
   });
 }
@@ -460,38 +462,228 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
     }
   }
 
-  // Atomically create Customer Notification for status update (idempotent deduplication)
-  if (order.guestTokenHash && ['PREPARING', 'READY', 'COMPLETED', 'CANCELLED'].includes(targetStatus)) {
-    const eventKey = `${order._id}_STATUS_${targetStatus}`;
-    await Notification.updateOne(
-      { eventKey, recipientType: 'GUEST', recipientHash: order.guestTokenHash },
-      {
-        $setOnInsert: {
-          eventKey,
-          type: 'ORDER_STATUS_CHANGED',
-          orderId: order._id,
-          orderNumber: order.orderNumber,
-          planId: order.planId,
-          planNumber: order.planNumber,
-          pickupDate: order.pickupDate,
-          targetStatus,
-          total: order.total,
-          currency: order.currency,
-          eventTime: new Date(),
-          recipientType: 'GUEST',
-          recipientHash: order.guestTokenHash,
-          readBy: [],
-          isRead: false
-        }
-      },
-      { upsert: true }
-    ).catch((err) => {
-      logSafeError('Failed to create customer notification', err);
-    });
-  }
-
   res.json({
     success: true,
     order
   });
+}
+
+function resolveTimezoneParam(raw?: unknown): string {
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: raw.trim() });
+      return raw.trim();
+    } catch {
+      return ENV.APP_TIMEZONE;
+    }
+  }
+  return ENV.APP_TIMEZONE;
+}
+
+function formatOrderTimestampInTimezone(date: Date | string, timezone: string): string {
+  const d = new Date(date);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).formatToParts(d);
+
+  const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
+  const hour = get('hour') === '24' ? '00' : get('hour');
+  return `${get('year')}-${get('month')}-${get('day')} ${hour}:${get('minute')}:${get('second')}`;
+}
+
+const STATUS_LABELS: Record<'en' | 'ar', Record<string, string>> = {
+  en: {
+    NEW: 'New',
+    PREPARING: 'Preparing',
+    READY: 'Ready for Pickup',
+    COMPLETED: 'Completed',
+    CANCELLED: 'Cancelled'
+  },
+  ar: {
+    NEW: 'جديد',
+    PREPARING: 'قيد التحضير',
+    READY: 'جاهز للاستلام',
+    COMPLETED: 'مكتمل',
+    CANCELLED: 'ملغى'
+  }
+};
+
+export async function exportAdminOrders(req: Request, res: Response): Promise<void> {
+  const {
+    period = 'today',
+    startDate: customStart,
+    endDate: customEnd,
+    timezone: tzQuery,
+    locale: localeQuery = 'en',
+    status,
+    type,
+    pickupDateFilter,
+    search
+  } = req.query;
+
+  const periodValue = typeof period === 'string' ? period : 'today';
+  if (!['today', 'last7days', 'last30days', 'custom'].includes(periodValue)) {
+    res.status(400).json({
+      success: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Invalid export period. Must be today, last7days, last30days, or custom'
+    });
+    return;
+  }
+
+  if (periodValue === 'custom') {
+    const startStr = typeof customStart === 'string' ? customStart.trim() : '';
+    const endStr = typeof customEnd === 'string' ? customEnd.trim() : '';
+    if (!startStr || !endStr || !isValidDateString(startStr) || !isValidDateString(endStr)) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'Valid startDate and endDate (YYYY-MM-DD) are required for custom range'
+      });
+      return;
+    }
+    if (endStr < startStr) {
+      res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        message: 'endDate cannot be earlier than startDate'
+      });
+      return;
+    }
+  }
+
+  const resolvedTimezone = resolveTimezoneParam(tzQuery);
+  const range = calculateDateRange(
+    periodValue,
+    typeof customStart === 'string' ? customStart.trim() : undefined,
+    typeof customEnd === 'string' ? customEnd.trim() : undefined,
+    resolvedTimezone
+  );
+
+  const filter: Record<string, any> = {
+    createdAt: {
+      $gte: range.startDate,
+      $lt: range.endDate
+    }
+  };
+
+  if (status && typeof status === 'string' && status !== 'ALL') {
+    filter.status = status.toUpperCase();
+  }
+
+  if (type && typeof type === 'string') {
+    const lowerType = type.toLowerCase();
+    if (lowerType === 'scheduled') {
+      filter.isScheduled = true;
+    } else if (lowerType === 'instant') {
+      filter.isScheduled = { $ne: true };
+    }
+  }
+
+  const today = getJerusalemTodayDateString();
+  if (pickupDateFilter === 'today') {
+    filter.pickupDate = today;
+  } else if (pickupDateFilter === 'upcoming') {
+    filter.pickupDate = { $gte: today };
+  }
+
+  if (search && typeof search === 'string' && search.trim() !== '') {
+    const term = search.trim();
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, 'i');
+    filter.$or = [
+      { orderNumber: regex },
+      { 'customer.name': regex },
+      { 'customer.phone': regex }
+    ];
+  }
+
+  const orders = await Order.find(filter).sort({ createdAt: -1 }).lean();
+
+  if (orders.length === 0) {
+    res.status(404).json({
+      success: false,
+      code: 'NO_ORDERS_FOUND',
+      message: 'No orders found for the selected period'
+    });
+    return;
+  }
+
+  const lang: 'en' | 'ar' = localeQuery === 'ar' ? 'ar' : 'en';
+  const isAr = lang === 'ar';
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Meal Orders Admin';
+  workbook.created = new Date();
+
+  const sheet = workbook.addWorksheet(isAr ? 'الطلبات' : 'Orders', {
+    views: [{ rightToLeft: isAr }]
+  });
+
+  sheet.columns = [
+    { header: isAr ? 'رقم الطلب' : 'Order #', key: 'orderNumber', width: 20, style: { numFmt: '@' } },
+    { header: isAr ? 'تاريخ الإنشاء' : 'Created At', key: 'createdAt', width: 22, style: { numFmt: '@' } },
+    { header: isAr ? 'اسم العميل' : 'Customer Name', key: 'customerName', width: 24, style: { numFmt: '@' } },
+    { header: isAr ? 'الهاتف' : 'Phone', key: 'customerPhone', width: 18, style: { numFmt: '@' } },
+    { header: isAr ? 'الأصناف والكميات' : 'Items & Quantities', key: 'items', width: 42, style: { numFmt: '@' } },
+    { header: isAr ? 'الإجمالي' : 'Total', key: 'total', width: 14, style: { numFmt: '0.00' } },
+    { header: isAr ? 'العملة' : 'Currency', key: 'currency', width: 10, style: { numFmt: '@' } },
+    { header: isAr ? 'الحالة' : 'Status', key: 'status', width: 18, style: { numFmt: '@' } }
+  ];
+
+  const headerRow = sheet.getRow(1);
+  headerRow.font = { bold: true };
+  headerRow.eachCell((cell) => {
+    cell.numFmt = '@';
+  });
+
+  for (const order of orders) {
+    const itemsSummary = (order.items || [])
+      .map((item) => {
+        const itemName = isAr && item.name?.ar ? item.name.ar : item.name?.en || item.name?.ar || '';
+        return `${item.quantity}x ${itemName}`;
+      })
+      .join(', ');
+
+    const statusText = STATUS_LABELS[lang][order.status] || String(order.status || '');
+    const createdAtText = formatOrderTimestampInTimezone(order.createdAt, resolvedTimezone);
+
+    const row = sheet.addRow({
+      orderNumber: String(order.orderNumber || ''),
+      createdAt: String(createdAtText),
+      customerName: String(order.customer?.name || ''),
+      customerPhone: String(order.customer?.phone || ''),
+      items: String(itemsSummary),
+      total: Number(order.total || 0),
+      currency: String(order.currency || ENV.CURRENCY),
+      status: String(statusText)
+    });
+
+    // Enforce explicit text format & string storage for all non-numeric columns
+    // so Excel preserves leading zeros and never interprets text as formulas.
+    const textKeys = ['orderNumber', 'createdAt', 'customerName', 'customerPhone', 'items', 'currency', 'status'] as const;
+    for (const key of textKeys) {
+      const cell = row.getCell(key);
+      cell.value = String(cell.value ?? '');
+      cell.numFmt = '@';
+    }
+    row.getCell('total').numFmt = '0.00';
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `orders-export-${periodValue}-${dateTag}.xlsx`;
+
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('X-Export-Count', String(orders.length));
+  res.setHeader('X-Export-Timezone', resolvedTimezone);
+  res.send(Buffer.from(buffer));
 }

@@ -7,6 +7,7 @@ import {
   LogOut,
   Globe,
   User,
+  Users,
   Menu,
   X,
   Store
@@ -70,6 +71,11 @@ export const Sidebar: React.FC = () => {
       to: '/meals',
       label: t('nav.meals'),
       icon: <UtensilsCrossed size={20} />
+    },
+    {
+      to: '/users',
+      label: t('nav.users'),
+      icon: <Users size={20} />
     }
   ];
 
